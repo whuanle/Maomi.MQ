@@ -2,7 +2,7 @@
 
 作者：痴者工良
 
-文档地址：[https://mmq.whuanle.cn](https://mmq.whuanle.cn)
+文档地址：[https://docs.whuanle.cn/zh/maomi_mq](https://docs.whuanle.cn/zh/maomi_mq)
 
 仓库地址：[https://github.com/whuanle/Maomi.MQ](https://github.com/whuanle/Maomi.MQ)
 
@@ -28,15 +28,15 @@ Maomi.MQ.RabbitMQ 是一个用于专为 RabbitMQ 设计的发布者和消费者�
 
 ### 目录
 
-* [快速入门](https://mmq.whuanle.cn/1.start.html)
-* [发布事件](https://mmq.whuanle.cn/2.publisher.html)
-* [消费者](https://mmq.whuanle.cn/2.0.consumer.html)
-  - [消费者模式](https://mmq.whuanle.cn/2.1.consumer.html)
-  - [事件总线模式](https://mmq.whuanle.cn/2.2.eventbus.html)
-  - [自定义消费者和动态订阅](https://mmq.whuanle.cn/2.3.dynamic.md)
-* [配置和调试](https://mmq.whuanle.cn/3.configuration.html)
-* [Qos 并发和顺序](https://mmq.whuanle.cn/4.qos.html)
-* [重试](https://mmq.whuanle.cn/5.retry.html)
-* [死信队列](https://mmq.whuanle.cn/6.dead_queue.html)
-* [可观测性](https://mmq.whuanle.cn/7.opentelemetry.html)
-* [支持 MediatR、FastEndpoints](https://mmq.whuanle.cn/8.other_support.html) 
+* [快速入门](https://docs.whuanle.cn/zh/maomi_mq/1.start.html)
+* [发布事件](https://docs.whuanle.cn/zh/maomi_mq/2.publisher.html)
+* [消费者](https://docs.whuanle.cn/zh/maomi_mq/2.0.consumer.html)
+  - [消费者模式](https://docs.whuanle.cn/zh/maomi_mq/2.1.consumer.html)
+  - [事件总线模式](https://docs.whuanle.cn/zh/maomi_mq/2.2.eventbus.html)
+  - [自定义消费者和动态订阅](https://docs.whuanle.cn/zh/maomi_mq/2.3.dynamic.md)
+* [配置和调试](https://docs.whuanle.cn/zh/maomi_mq/3.configuration.html)
+* [Qos 并发和顺序](https://docs.whuanle.cn/zh/maomi_mq/4.qos.html)
+* [重试](https://docs.whuanle.cn/zh/maomi_mq/5.retry.html)
+* [死信队列](https://docs.whuanle.cn/zh/maomi_mq/6.dead_queue.html)
+* [可观测性](https://docs.whuanle.cn/zh/maomi_mq/7.opentelemetry.html)
+* [支持 MediatR、FastEndpoints](https://docs.whuanle.cn/zh/maomi_mq/8.other_support.html)

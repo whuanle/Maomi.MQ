@@ -1,7 +1,7 @@
 * # Maomi.MQ 　　　　　　　　　　　　　　　　　　　　[中文](./README.zh-cn.md)
 
   **Author:**  whuanle   
-  **Documentation URL:** [https://mmq.whuanle.cn](https://mmq.whuanle.cn)    
+  **Documentation URL:** [https://docs.whuanle.cn/zh/maomi_mq](https://docs.whuanle.cn/zh/maomi_mq)
   **Repository URL:** [https://github.com/whuanle/Maomi.MQ](https://github.com/whuanle/Maomi.MQ)    
   **Author Blogs:**    
   
@@ -16,16 +16,16 @@
   
   ### Table of Contents  
   
-  * [Quick Start](https://mmq.whuanle.cn/1.start.html)  
+  * [Quick Start](https://docs.whuanle.cn/zh/maomi_mq/1.start.html)
   * [Refactored local examples](./example/samples/README.md)
-  * [Publishing Events](https://mmq.whuanle.cn/2.publisher.html)  
-  * [Consumers](https://mmq.whuanle.cn/2.0.consumer.html)  
-    - [Consumer Mode](https://mmq.whuanle.cn/2.1.consumer.html)  
-    - [Event Bus Mode](https://mmq.whuanle.cn/2.2.eventbus.html)  
-    - [Custom Consumers and Dynamic Subscriptions](https://mmq.whuanle.cn/2.3.dynamic.md)  
-  * [Configuration and Debugging](https://mmq.whuanle.cn/3.configuration.html)  
-  * [QoS Concurrency and Order](https://mmq.whuanle.cn/4.qos.html)  
-  * [Retry](https://mmq.whuanle.cn/5.retry.html)  
-  * [Dead Letter Queue](https://mmq.whuanle.cn/6.dead_queue.html)  
-  * [Observability](https://mmq.whuanle.cn/7.opentelemetry.html)
-  * [Support MediatR/FastEndpoints](https://mmq.whuanle.cn/8.other_support.html) 
+  * [Publishing Events](https://docs.whuanle.cn/zh/maomi_mq/2.publisher.html)
+  * [Consumers](https://docs.whuanle.cn/zh/maomi_mq/2.0.consumer.html)
+    - [Consumer Mode](https://docs.whuanle.cn/zh/maomi_mq/2.1.consumer.html)
+    - [Event Bus Mode](https://docs.whuanle.cn/zh/maomi_mq/2.2.eventbus.html)
+    - [Custom Consumers and Dynamic Subscriptions](https://docs.whuanle.cn/zh/maomi_mq/2.3.dynamic.md)
+  * [Configuration and Debugging](https://docs.whuanle.cn/zh/maomi_mq/3.configuration.html)
+  * [QoS Concurrency and Order](https://docs.whuanle.cn/zh/maomi_mq/4.qos.html)
+  * [Retry](https://docs.whuanle.cn/zh/maomi_mq/5.retry.html)
+  * [Dead Letter Queue](https://docs.whuanle.cn/zh/maomi_mq/6.dead_queue.html)
+  * [Observability](https://docs.whuanle.cn/zh/maomi_mq/7.opentelemetry.html)
+  * [Support MediatR/FastEndpoints](https://docs.whuanle.cn/zh/maomi_mq/8.other_support.html)

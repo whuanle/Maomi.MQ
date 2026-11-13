@@ -5,7 +5,7 @@
 		<Description>RabbitMQ Publisher and consumer communication model framework.</Description>
 		<GenerateDocumentationFile>true</GenerateDocumentationFile>
 		<PackageLicenseExpression>MIT</PackageLicenseExpression>
-		<PackageProjectUrl>https://mmq.whuanle.cn</PackageProjectUrl>
+		<PackageProjectUrl>https://docs.whuanle.cn/zh/maomi_mq</PackageProjectUrl>
 		<RepositoryUrl>https://github.com/whuanle/Maomi.MQ</RepositoryUrl>
 		<PackageReadmeFile>README.md</PackageReadmeFile>
 		<RepositoryType>git</RepositoryType>
@@ -27,6 +27,12 @@
 	<ItemGroup>
 		<AdditionalFiles Include="$(MaomiMqRepoRoot)stylecop.json" />
 		<None Include="$(MaomiMqRepoRoot)README.md" Pack="true" PackagePath="\" CopyToOutputDirectory="Always" Link="README.md" />
+		<None
+			Include="$(MSBuildProjectDirectory)\USAGE.md"
+			Pack="true"
+			PackagePath="\"
+			Link="USAGE.md"
+			Condition="Exists('$(MSBuildProjectDirectory)\USAGE.md')" />
 		<PackageReference Include="StyleCop.Analyzers">
 			<PrivateAssets>all</PrivateAssets>
 			<IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>

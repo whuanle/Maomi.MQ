@@ -1,0 +1,84 @@
+# Maomi.MQ.Core 使用指南
+
+> 本地资料不足时，查阅完整在线文档：https://docs.whuanle.cn/zh/maomi_mq
+
+`Maomi.MQ.Core` 是 Maomi.MQ 的基础核心包，只提供消息处理、消息序列化等抽象和基础类型；它没有可独立使用的 RabbitMQ 发布、消费等业务功能。普通应用不要单独安装或直接使用 Core，请安装 `Maomi.MQ.RabbitMQ`，该包会自动依赖 Core 并提供 RabbitMQ 集成。
+
+## 功能清单
+
+- 定义消费者处理契约：`IConsumer<TMessage>`、`IBasicMessageHandler<TMessage>`。
+- 定义消息元数据：`MessageHeader`，承载消息 ID、时间戳、ContentType、消息类型、来源应用及路由信息。
+- 定义序列化扩展契约：`IMessageSerializer`，支持验证类型、序列化和反序列化消息。
+- 提供 ID 生成和重试策略的基础接口及默认实现，供上层 RabbitMQ 集成使用或替换。
+- 提供消息诊断名称等基础类型，供运行时和 OpenTelemetry 扩展集成。
+- 不包含 RabbitMQ 连接管理、exchange/queue 声明、消息发布、消费者托管、死信队列等功能。
+
+## 包含什么
+
+- 消息处理抽象：`IConsumer<TMessage>`、`IBasicMessageHandler<TMessage>`、`MessageHeader`。
+- 序列化契约：`IMessageSerializer`。
+- 通用基础服务注册：`AddMaomiMQCore(ushort? workId)`。
+
+本包不包含 RabbitMQ 连接、队列声明、发布端或消费者托管服务。需要 RabbitMQ 集成时安装：
+
+```bash
+dotnet add package Maomi.MQ.RabbitMQ
+```
+
+## 实现消息处理器
+
+`IConsumer<TMessage>` 继承 `IBasicMessageHandler<TMessage>`，消息类型必须是引用类型。完整实现需提供处理、失败通知和最终补偿逻辑：
+
+```csharp
+using Maomi.MQ;
+
+public sealed class OrderCreated
+{
+    public long OrderId { get; set; }
+}
+
+public sealed class OrderHandler : IConsumer<OrderCreated>
+{
+    public Task ExecuteAsync(MessageHeader header, OrderCreated message)
+    {
+        Console.WriteLine($"Order: {message.OrderId}, message: {header.Id}");
+        return Task.CompletedTask;
+    }
+
+    public Task FaildAsync(MessageHeader header, Exception exception, int retryCount, OrderCreated message)
+        => Task.CompletedTask;
+
+    public Task<ConsumerState> FallbackAsync(MessageHeader header, OrderCreated? message, Exception? exception)
+        => Task.FromResult(ConsumerState.Ack);
+}
+```
+
+在 RabbitMQ 应用中还要用 `[Consumer("queue-name")]` 标记处理器，并调用 `AddMaomiMQ` 扫描处理器程序集；见 `Maomi.MQ.RabbitMQ` 包的 `USAGE.md`。
+
+## 自定义序列化器
+
+为消息格式扩展 `IMessageSerializer`，并在 RabbitMQ 包的 `MqOptionsBuilder.MessageSerializers` 中注册：
+
+```csharp
+using Maomi.MQ;
+
+public sealed class CustomSerializer : IMessageSerializer
+{
+    public string ContentType => "application/x-custom";
+    public bool SerializerVerify<T>(T value) => value is MyMessage;
+    public bool SerializerVerify<T>() => typeof(T) == typeof(MyMessage);
+    public byte[] Serializer<T>(T value) => Encode((MyMessage)(object)value!);
+    public T? Deserialize<T>(ReadOnlySpan<byte> bytes) => (T)(object)Decode(bytes);
+
+    private static byte[] Encode(MyMessage value) => throw new NotImplementedException();
+    private static MyMessage Decode(ReadOnlySpan<byte> bytes) => throw new NotImplementedException();
+}
+```
+
+上例中的 `Encode` / `Decode` 需替换为应用选定的编码实现。自定义格式应使用稳定且唯一的 `ContentType`，并确保发送端和接收端都注册兼容的实现。若只需常见格式，请使用对应的 `Maomi.MQ.Message.*` 包。
+
+## API 边界
+
+- `IConsumer<TMessage>` 的三个方法名为 `ExecuteAsync`、`FaildAsync`、`FallbackAsync`（`Faild` 是当前 API 拼写）。
+- Core 不负责发现消费者；发现和 RabbitMQ 队列配置由 RabbitMQ 包处理。
+- 若需要替换重试策略，可实现 `IRetryPolicyFactory` 并在 DI 中注册自定义实现。
