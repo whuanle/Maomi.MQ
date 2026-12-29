@@ -32,10 +32,12 @@ public class ConsumerType : IComparable<ConsumerType>
     /// </summary>
     public IConsumerOptions ConsumerOptions { get; init; } = null!;
 
+    private bool IsBroadcast => ConsumerOptions?.IsBroadcast == true;
+
     /// <inheritdoc/>
     public override int GetHashCode()
     {
-        if (ConsumerOptions.IsBroadcast)
+        if (IsBroadcast)
         {
             return HashCode.Combine(Queue, Consumer.Name.ToLower());
         }
@@ -53,7 +55,7 @@ public class ConsumerType : IComparable<ConsumerType>
 
         if (obj is ConsumerType consumerType)
         {
-            if (this.ConsumerOptions.IsBroadcast && consumerType.ConsumerOptions.IsBroadcast)
+            if (IsBroadcast && consumerType.IsBroadcast)
             {
                 return consumerType.Queue == this.Queue && consumerType.Consumer == this.Consumer;
             }
@@ -72,7 +74,7 @@ public class ConsumerType : IComparable<ConsumerType>
             return 1;
         }
 
-        if (other.ConsumerOptions.IsBroadcast && this.ConsumerOptions.IsBroadcast)
+        if (other.IsBroadcast && IsBroadcast)
         {
             var queueComparison = this.Queue.CompareTo(other.Queue);
             if (queueComparison != 0)

@@ -37,6 +37,39 @@ public static class Extensions
             throw new InvalidOperationException($"{nameof(MQTransactionOptions.ProviderName)} is required.");
         }
 
+        if (transactionOptions.Connection == null)
+        {
+            throw new InvalidOperationException("Connection must create a database connection for each operation.");
+        }
+
+        if (string.IsNullOrWhiteSpace(transactionOptions.NodeId) || transactionOptions.NodeId.Length > 95)
+        {
+            throw new InvalidOperationException("NodeId must contain 1 to 95 characters to leave room for the lock token.");
+        }
+
+        var publisher = transactionOptions.Publisher;
+        var consumer = transactionOptions.Consumer;
+        if (string.IsNullOrWhiteSpace(publisher.TableName) || string.IsNullOrWhiteSpace(consumer.TableName) ||
+            string.Equals(publisher.TableName, consumer.TableName, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException("Publisher.TableName and Consumer.TableName must be nonempty and distinct.");
+        }
+
+        if (publisher.MaxRetry <= 0 || publisher.MaxFetchCountPerLoop <= 0 || publisher.RetryInterval == null)
+        {
+            throw new InvalidOperationException("Set positive MaxRetry and MaxFetchCountPerLoop values and supply a RetryInterval.");
+        }
+
+        if (publisher.DispatchConcurrency is < 1 or > 64 || publisher.ConfirmBatchSize is < 1 or > 128)
+        {
+            throw new InvalidOperationException("DispatchConcurrency must be 1 to 64 and ConfirmBatchSize must be 1 to 128.");
+        }
+
+        if (publisher.ScanDbInterval <= TimeSpan.Zero || publisher.LockTimeout <= TimeSpan.Zero || consumer.ProcessingTimeout <= TimeSpan.Zero)
+        {
+            throw new InvalidOperationException("ScanDbInterval, LockTimeout and ProcessingTimeout must be positive.");
+        }
+
         services.AddSingleton<IMQTransactionOptions>(transactionOptions);
         services.AddScoped<IDatabaseProvider>(DbProviderResolver.Resolve);
         services.AddScoped<ITransactionMessageSerializer, TransactionMessageSerializer>();

@@ -36,6 +36,7 @@ public class ConsumerOptionsTests
         Assert.Equal(source.BindExchange, clone.BindExchange);
         Assert.Equal(source.ExchangeType, clone.ExchangeType);
         Assert.Equal(source.RoutingKey, clone.RoutingKey);
+        Assert.Equal(source.IsBroadcast, clone.IsBroadcast);
     }
 
     [Fact]
@@ -70,7 +71,7 @@ public class ConsumerOptionsTests
         Assert.Equal(source.ExchangeType, target.ExchangeType);
         Assert.Equal(source.RoutingKey, target.RoutingKey);
 
-        Assert.Null(target.IsBroadcast);
+        Assert.Equal(source.IsBroadcast, target.IsBroadcast);
     }
 
     [Fact]

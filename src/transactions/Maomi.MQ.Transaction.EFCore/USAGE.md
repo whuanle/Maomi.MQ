@@ -73,4 +73,6 @@ var pending = await transactionService.ExecuteAndRegisterAsync(
 await pending.PublishAsync(cancellationToken);
 ```
 
+已有外层事务时，应等外层 `CommitAsync` 成功后再调用 `pending.PublishAsync`。数据库支持保存点时，服务在进入操作前创建保存点，出错时撤销本次操作的数据库修改。保存点不会复原 EF Core 跟踪的内存对象，异常后应重新加载受影响的实体或换用新的 DbContext。若驱动不支持保存点，发生异常时请回滚整个外层事务。
+
 消费端使用 `ExecuteInBarrierAsync(dbContext, consumerName, messageHeader, handler, cancellationToken)` 包裹本地业务事务。该机制实现最终一致和重复消费防护，不是跨数据库与 RabbitMQ 的全局事务。完整配置见 [事务指南](https://docs.whuanle.cn/zh/maomi_mq/8.transcation.html)。

@@ -83,65 +83,17 @@ public class MQTransactionOptions : IMQTransactionOptions
     /// <summary>
     /// Publisher options.
     /// </summary>
-    public MQPublisherTransactionOptions Publisher { get; set; } = new MQPublisherTransactionOptions
-    {
-        TableName = "mq_publisher",
-        DisplayMessageText = false,
-        MaxRetry = 5,
-        ScanDbInterval = TimeSpan.FromSeconds(1),
-        LockTimeout = TimeSpan.FromSeconds(30),
-        MaxFetchCountPerLoop = 20,
-        MaxErrorLength = 512,
-        RetryInterval = (serviceProvider, queue, messageHeader, retryCount) =>
-        {
-            // 1,2,4,8.16,29
-            if (retryCount <= 1)
-            {
-                return TimeSpan.FromSeconds(1);
-            }
-            else if (retryCount <= 2)
-            {
-                return TimeSpan.FromSeconds(2);
-            }
-            else if (retryCount <= 3)
-            {
-                return TimeSpan.FromSeconds(4);
-            }
-            else if (retryCount <= 4)
-            {
-                return TimeSpan.FromSeconds(8);
-            }
-            else if (retryCount <= 5)
-            {
-                return TimeSpan.FromSeconds(16);
-            }
-
-            // The timeout for most transaction connections is 30 seconds.
-            return TimeSpan.FromSeconds(29);
-        }
-    };
+    public MQPublisherTransactionOptions Publisher { get; set; } = new();
 
     /// <summary>
     /// Consumer options.
     /// </summary>
-    public MQConsumerTransactionOptions Consumer { get; set; } = new MQConsumerTransactionOptions
-    {
-        TableName = "mq_consumer",
-        ProcessingTimeout = TimeSpan.FromSeconds(30),
-        MaxErrorLength = 512
-    };
+    public MQConsumerTransactionOptions Consumer { get; set; } = new();
 
     /// <summary>
     /// Cleanup options.
     /// </summary>
-    public MQTransactionCleanupOptions Cleanup { get; set; } = new MQTransactionCleanupOptions
-    {
-        Enabled = false,
-        ScanInterval = TimeSpan.FromMinutes(5),
-        KeepCompletedDays = null,
-        MaxCompletedCount = null,
-        DeleteBatchSize = 500
-    };
+    public MQTransactionCleanupOptions Cleanup { get; set; } = new();
 
     /// <summary>
     /// Automatically create table.

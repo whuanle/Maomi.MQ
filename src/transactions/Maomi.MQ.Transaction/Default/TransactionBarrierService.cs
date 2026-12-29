@@ -45,13 +45,13 @@ public sealed class TransactionBarrierService : ITransactionBarrierService
     {
         ArgumentNullException.ThrowIfNull(handler);
 
-        using var dbConnection = _transactionOptions.Connection(_serviceProvider);
+        await using var dbConnection = _transactionOptions.Connection(_serviceProvider);
         if (dbConnection.State != ConnectionState.Open)
         {
             await dbConnection.OpenAsync(cancellationToken);
         }
 
-        using var dbTransaction = dbConnection.BeginTransaction(IsolationLevel.ReadCommitted);
+        await using var dbTransaction = await dbConnection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
         var context = await EnterAsync(
             dbConnection,
             dbTransaction,
@@ -59,49 +59,59 @@ public sealed class TransactionBarrierService : ITransactionBarrierService
             messageHeader,
             cancellationToken);
 
-        if (context.EnterResult != InboxBarrierEnterResult.Entered)
+        if (context.EnterResult == InboxBarrierEnterResult.AlreadyCompleted)
         {
-            dbTransaction.Commit();
+            await dbTransaction.CommitAsync(cancellationToken);
             return;
+        }
+
+        if (context.EnterResult == InboxBarrierEnterResult.Busy)
+        {
+            throw new InvalidOperationException($"Inbox barrier is busy for consumer [{consumerName}] message [{context.MessageId}].");
+        }
+
+        // Keep the barrier, but never commit partial business writes with a failure record.
+        const string savepoint = "maomi_inbox";
+
+        // Some drivers implement SaveAsync without overriding SupportsSavepoints.
+        var saved = false;
+        try
+        {
+            await dbTransaction.SaveAsync(savepoint, cancellationToken);
+            saved = true;
+        }
+        catch (NotSupportedException)
+        {
+            // Disposing the transaction will roll back both the handler and the barrier.
         }
 
         try
         {
             await handler(dbConnection, dbTransaction, cancellationToken);
-
-            var updated = await MarkSucceededAsync(
-                dbConnection,
-                dbTransaction,
-                context,
-                cancellationToken);
-
-            if (!updated)
-            {
-                throw new InvalidOperationException($"Failed to mark inbox barrier as succeeded for consumer [{consumerName}] message [{context.MessageId}].");
-            }
-
-            dbTransaction.Commit();
         }
-        catch (Exception ex)
+        catch (DbException ex) when (ex.SqlState?.StartsWith("40", StringComparison.Ordinal) == true)
         {
-            var marked = await MarkFailedAsync(
-                dbConnection,
-                dbTransaction,
-                context,
-                ex,
-                cancellationToken);
-
-            if (marked)
+            // Transaction rollback (including deadlocks) can invalidate every savepoint.
+            // Preserve the original SQLSTATE so the caller can retry the whole operation.
+            throw;
+        }
+        catch (Exception ex) when (saved && !cancellationToken.IsCancellationRequested)
+        {
+            await dbTransaction.RollbackAsync(savepoint, cancellationToken);
+            if (await MarkFailedAsync(dbConnection, dbTransaction, context, ex, cancellationToken))
             {
-                dbTransaction.Commit();
-            }
-            else
-            {
-                dbTransaction.Rollback();
+                await dbTransaction.CommitAsync(cancellationToken);
             }
 
             throw;
         }
+
+        if (!await MarkSucceededAsync(dbConnection, dbTransaction, context, cancellationToken))
+        {
+            throw new InvalidOperationException($"Failed to mark inbox barrier as succeeded for consumer [{consumerName}] message [{context.MessageId}].");
+        }
+
+        await dbTransaction.CommitAsync(cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -130,7 +140,7 @@ public sealed class TransactionBarrierService : ITransactionBarrierService
         }
 
         var now = DateTimeOffset.UtcNow;
-        var lockId = _transactionOptions.NodeId;
+        var lockId = $"{_transactionOptions.NodeId}:{Guid.NewGuid():N}";
         var messageId = MessageIdConverter.ParseRequired(messageHeader.Id, "MessageHeader.Id");
 
         var barrier = new InboxBarrierEntity
@@ -234,6 +244,11 @@ public sealed class TransactionBarrierService : ITransactionBarrierService
             throw new ArgumentException("Consumer name is required.", nameof(context));
         }
 
+        if (context.EnterResult != InboxBarrierEnterResult.Entered)
+        {
+            throw new InvalidOperationException("Only the owner of an entered inbox barrier can update its status.");
+        }
+
         if (context.MessageId <= 0)
         {
             throw new ArgumentException("Message id is required.", nameof(context));
@@ -256,4 +271,3 @@ public sealed class TransactionBarrierService : ITransactionBarrierService
         }
     }
 }
-

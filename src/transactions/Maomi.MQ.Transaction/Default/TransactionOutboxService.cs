@@ -222,6 +222,11 @@ public sealed class TransactionOutboxService : ITransactionOutboxService
         IMessageSerializer serializer,
         string messageType)
     {
+        if (!properties.IsDeliveryModePresent())
+        {
+            properties.DeliveryMode = DeliveryModes.Persistent;
+        }
+
         properties.AppId = messageHeader.AppId;
         properties.ContentType = serializer.ContentType;
         properties.MessageId = messageHeader.Id;

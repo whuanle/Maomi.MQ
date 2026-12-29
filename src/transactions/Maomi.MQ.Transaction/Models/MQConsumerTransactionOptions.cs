@@ -14,15 +14,15 @@ public class MQConsumerTransactionOptions
     /// <summary>
     /// Inbox barrier table name.
     /// </summary>
-    public string TableName { get; init; } = default!;
+    public string TableName { get; init; } = "mq_consumer";
 
     /// <summary>
     /// Processing timeout for a message barrier row.
     /// </summary>
-    public TimeSpan ProcessingTimeout { get; init; } = default!;
+    public TimeSpan ProcessingTimeout { get; init; } = TimeSpan.FromSeconds(30);
 
     /// <summary>
     /// Maximum length of the stored error message.
     /// </summary>
-    public int MaxErrorLength { get; init; } = default!;
+    public int MaxErrorLength { get; init; } = 512;
 }

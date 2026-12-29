@@ -6,7 +6,6 @@
 
 using Maomi.MQ.Transaction.Database;
 using Maomi.MQ.Transaction.Models;
-using MySqlConnector;
 using System.Data.Common;
 using System.Globalization;
 
@@ -15,9 +14,8 @@ namespace Maomi.MQ.Transaction.Mysql;
 /// <summary>
 /// MySQL transaction database provider.
 /// </summary>
-public sealed class MySqlTransactionDatabaseProvider : IDatabaseProvider, IDatabaseProviderNamed
+public sealed class MySqlTransactionDatabaseProvider : IDatabaseProvider, IDatabaseProviderNamed, IOutboxBatchProvider, ITransactionCleanupLock
 {
-    private readonly IMQTransactionOptions _options;
     private readonly string _outboxTable;
     private readonly string _inboxTable;
 
@@ -27,7 +25,6 @@ public sealed class MySqlTransactionDatabaseProvider : IDatabaseProvider, IDatab
     /// <param name="options">Transaction options.</param>
     public MySqlTransactionDatabaseProvider(IMQTransactionOptions options)
     {
-        _options = options;
         _outboxTable = Quote(options.Publisher.TableName);
         _inboxTable = Quote(options.Consumer.TableName);
     }
@@ -160,32 +157,68 @@ public sealed class MySqlTransactionDatabaseProvider : IDatabaseProvider, IDatab
     {
         var expireTime = now.Add(-lockTimeout);
 
+        // Lock by primary key like the immediate publisher. A range UPDATE on the
+        // status index can deadlock with an update that already owns the primary key.
+        // Materialize a bounded candidate list before locking, so sorting cannot
+        // take write locks on the entire pending backlog. Recheck eligibility under lock.
+        var version = command.Connection!.ServerVersion;
+        var skipLocked = !version.Contains("MariaDB", StringComparison.OrdinalIgnoreCase)
+            && Version.TryParse(version.Split('-')[0], out var server) && server.Major >= 8;
         command.Parameters.Clear();
         command.CommandText =
             $"""
-            UPDATE {_outboxTable}
-            SET
-                `status` = @processing,
-                `lock_id` = @lock_id,
-                `lock_time` = @now,
-                `update_time` = @now
-            WHERE `message_id` IN (
-                SELECT `message_id` FROM (
-                    SELECT `message_id`
-                    FROM {_outboxTable}
-                    WHERE
-                        `retry_count` < @max_retry
-                        AND `next_retry_time` <= @now
-                        AND (
-                            `status` IN (@pending, @failed)
-                            OR (`status` = @processing AND (`lock_time` IS NULL OR `lock_time` < @expire_time))
-                        )
-                    ORDER BY `create_time` ASC
-                    LIMIT @take
-                ) AS `picked`
-            );
+            SELECT o.message_id
+            FROM (
+                SELECT message_id
+                FROM {_outboxTable}
+                WHERE retry_count < @max_retry AND next_retry_time <= @now
+                  AND (status IN (@pending, @failed)
+                    OR (status = @processing AND (lock_time IS NULL OR lock_time < @expire_time)))
+                ORDER BY create_time, message_id
+                LIMIT @window
+            ) AS candidates
+            STRAIGHT_JOIN {_outboxTable} AS o FORCE INDEX (PRIMARY)
+              ON o.message_id = candidates.message_id
+            WHERE o.retry_count < @max_retry AND o.next_retry_time <= @now
+              AND (o.status IN (@pending, @failed)
+                OR (o.status = @processing AND (o.lock_time IS NULL OR o.lock_time < @expire_time)))
+            LIMIT @take
+            FOR UPDATE {(skipLocked ? "SKIP LOCKED" : string.Empty)};
             """;
 
+        AddParameter(command, "@processing", (int)MessageStatus.Processing);
+        AddParameter(command, "@pending", (int)MessageStatus.Pending);
+        AddParameter(command, "@failed", (int)MessageStatus.Failed);
+        AddParameter(command, "@now", ToDbTime(now));
+        AddParameter(command, "@expire_time", ToDbTime(expireTime));
+        AddParameter(command, "@max_retry", maxRetry);
+        AddParameter(command, "@take", take);
+        AddParameter(command, "@window", (long)take * 4);
+
+        var ids = new List<long>();
+        using (var reader = await command.ExecuteReaderAsync(cancellationToken))
+        {
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                ids.Add(reader.GetInt64(0));
+            }
+        }
+
+        if (ids.Count == 0)
+        {
+            return 0;
+        }
+
+        command.Parameters.Clear();
+        command.CommandText =
+            $"""
+            UPDATE {_outboxTable} FORCE INDEX (PRIMARY)
+            SET status = @processing, lock_id = @lock_id, lock_time = @now, update_time = @now
+            WHERE message_id IN ({AddIds(command, ids)})
+              AND retry_count < @max_retry AND next_retry_time <= @now
+              AND (status IN (@pending, @failed)
+                OR (status = @processing AND (lock_time IS NULL OR lock_time < @expire_time)));
+            """;
         AddParameter(command, "@processing", (int)MessageStatus.Processing);
         AddParameter(command, "@pending", (int)MessageStatus.Pending);
         AddParameter(command, "@failed", (int)MessageStatus.Failed);
@@ -193,7 +226,6 @@ public sealed class MySqlTransactionDatabaseProvider : IDatabaseProvider, IDatab
         AddParameter(command, "@now", ToDbTime(now));
         AddParameter(command, "@expire_time", ToDbTime(expireTime));
         AddParameter(command, "@max_retry", maxRetry);
-        AddParameter(command, "@take", take);
 
         return await command.ExecuteNonQueryAsync(cancellationToken);
     }
@@ -228,6 +260,34 @@ public sealed class MySqlTransactionDatabaseProvider : IDatabaseProvider, IDatab
         }
 
         return rows;
+    }
+
+    /// <inheritdoc/>
+    public Task<int> MarkConfirmedAsync(
+        DbCommand command,
+        string lockId,
+        IReadOnlyList<long> messageIds,
+        DateTimeOffset now,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(lockId);
+        if (messageIds.Count == 0)
+        {
+            return Task.FromResult(0);
+        }
+
+        command.Parameters.Clear();
+        command.CommandText =
+            $"""
+            UPDATE {_outboxTable} FORCE INDEX (PRIMARY)
+            SET status = @succeeded, lock_id = '', lock_time = NULL, last_error = '', update_time = @now
+            WHERE message_id IN ({AddIds(command, messageIds)}) AND status = @processing AND lock_id = @lock_id;
+            """;
+        AddParameter(command, "@processing", (int)MessageStatus.Processing);
+        AddParameter(command, "@succeeded", (int)MessageStatus.Succeeded);
+        AddParameter(command, "@now", ToDbTime(now));
+        AddParameter(command, "@lock_id", lockId);
+        return command.ExecuteNonQueryAsync(cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -301,36 +361,33 @@ public sealed class MySqlTransactionDatabaseProvider : IDatabaseProvider, IDatab
         TimeSpan lockTimeout,
         CancellationToken cancellationToken = default)
     {
-        try
-        {
-            command.Parameters.Clear();
-            command.CommandText =
-                $"""
-                INSERT INTO {_inboxTable}
-                (`consumer_name`,`message_id`,`message_header`,`exchange`,`routing_key`,`status`,`lock_id`,`lock_time`,`last_error`,`create_time`,`update_time`)
-                VALUES
-                (@consumer_name,@message_id,@message_header,@exchange,@routing_key,@status,@lock_id,@lock_time,@last_error,@create_time,@update_time);
-                """;
+        // A duplicate INSERT takes a shared record lock in InnoDB. Concurrent retries
+        // then deadlock when upgrading it. Acquire an exclusive lock from the start.
+        command.Parameters.Clear();
+        command.CommandText =
+            $"""
+            INSERT INTO {_inboxTable}
+            (`consumer_name`,`message_id`,`message_header`,`exchange`,`routing_key`,`status`,`lock_id`,`lock_time`,`last_error`,`create_time`,`update_time`)
+            VALUES
+            (@consumer_name,@message_id,@message_header,@exchange,@routing_key,@status,@lock_id,@lock_time,@last_error,@create_time,@update_time)
+            ON DUPLICATE KEY UPDATE `message_id` = `message_id`;
+            """;
 
-            AddParameter(command, "@consumer_name", barrier.ConsumerName);
-            AddParameter(command, "@message_id", barrier.MessageId);
-            AddParameter(command, "@message_header", barrier.MessageHeader);
-            AddParameter(command, "@exchange", barrier.Exchange);
-            AddParameter(command, "@routing_key", barrier.RoutingKey);
-            AddParameter(command, "@status", (int)MessageStatus.Processing);
-            AddParameter(command, "@lock_id", barrier.LockId);
-            AddParameter(command, "@lock_time", ToDbTime(barrier.LockTime ?? DateTimeOffset.UtcNow));
-            AddParameter(command, "@last_error", barrier.LastError ?? string.Empty);
-            AddParameter(command, "@create_time", ToDbTime(barrier.CreateTime));
-            AddParameter(command, "@update_time", ToDbTime(barrier.UpdateTime));
+        AddParameter(command, "@consumer_name", barrier.ConsumerName);
+        AddParameter(command, "@message_id", barrier.MessageId);
+        AddParameter(command, "@message_header", barrier.MessageHeader);
+        AddParameter(command, "@exchange", barrier.Exchange);
+        AddParameter(command, "@routing_key", barrier.RoutingKey);
+        AddParameter(command, "@status", (int)MessageStatus.Pending);
+        AddParameter(command, "@lock_id", barrier.LockId);
+        AddParameter(command, "@lock_time", ToDbTime(barrier.LockTime ?? DateTimeOffset.UtcNow));
+        AddParameter(command, "@last_error", barrier.LastError ?? string.Empty);
+        AddParameter(command, "@create_time", ToDbTime(barrier.CreateTime));
+        AddParameter(command, "@update_time", ToDbTime(barrier.UpdateTime));
 
-            await command.ExecuteNonQueryAsync(cancellationToken);
-            return InboxBarrierEnterResult.Entered;
-        }
-        catch (MySqlException ex) when (ex.Number == 1062)
-        {
-            return await TryUpdateInboxBarrierAsync(command, barrier, lockTimeout, cancellationToken);
-        }
+        // Do not infer ownership from the insert count (UseAffectedRows changes it).
+        await command.ExecuteNonQueryAsync(cancellationToken);
+        return await TryUpdateInboxBarrierAsync(command, barrier, lockTimeout, cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -395,6 +452,24 @@ public sealed class MySqlTransactionDatabaseProvider : IDatabaseProvider, IDatab
         AddParameter(command, "@lock_id", lockId);
 
         return await command.ExecuteNonQueryAsync(cancellationToken) > 0;
+    }
+
+    /// <inheritdoc/>
+    public async Task<bool> TryAcquireCleanupLockAsync(DbCommand command, CancellationToken cancellationToken)
+    {
+        command.Parameters.Clear();
+        command.CommandText = "SELECT GET_LOCK(SHA2(CONCAT(DATABASE(), @resource), 256), 0);";
+        AddParameter(command, "@resource", $"maomi-cleanup:{_outboxTable}:{_inboxTable}");
+        return Convert.ToBoolean(await command.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture);
+    }
+
+    /// <inheritdoc/>
+    public async Task ReleaseCleanupLockAsync(DbCommand command)
+    {
+        command.Parameters.Clear();
+        command.CommandText = "SELECT RELEASE_LOCK(SHA2(CONCAT(DATABASE(), @resource), 256));";
+        AddParameter(command, "@resource", $"maomi-cleanup:{_outboxTable}:{_inboxTable}");
+        await command.ExecuteScalarAsync(CancellationToken.None);
     }
 
     /// <inheritdoc/>
@@ -505,105 +580,6 @@ public sealed class MySqlTransactionDatabaseProvider : IDatabaseProvider, IDatab
         return await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
-    private async Task<InboxBarrierEnterResult> TryUpdateInboxBarrierAsync(
-        DbCommand command,
-        InboxBarrierEntity barrier,
-        TimeSpan lockTimeout,
-        CancellationToken cancellationToken)
-    {
-        var current = await GetInboxStatusAsync(command, barrier.ConsumerName, barrier.MessageId, cancellationToken);
-        if (current == null)
-        {
-            return InboxBarrierEnterResult.Busy;
-        }
-
-        if (current.Value.Status == (int)MessageStatus.Succeeded)
-        {
-            return InboxBarrierEnterResult.AlreadyCompleted;
-        }
-
-        var expireTime = (barrier.LockTime ?? DateTimeOffset.UtcNow).Add(-lockTimeout);
-
-        command.Parameters.Clear();
-        command.CommandText =
-            $"""
-            UPDATE {_inboxTable}
-            SET
-                `status` = @processing,
-                `lock_id` = @lock_id,
-                `lock_time` = @lock_time,
-                `message_header` = @message_header,
-                `exchange` = @exchange,
-                `routing_key` = @routing_key,
-                `update_time` = @update_time
-            WHERE
-                `consumer_name` = @consumer_name
-                AND `message_id` = @message_id
-                AND `status` <> @succeeded
-                AND (`status` <> @processing OR `lock_time` IS NULL OR `lock_time` < @expire_time);
-            """;
-
-        AddParameter(command, "@processing", (int)MessageStatus.Processing);
-        AddParameter(command, "@succeeded", (int)MessageStatus.Succeeded);
-        AddParameter(command, "@lock_id", barrier.LockId);
-        AddParameter(command, "@lock_time", ToDbTime(barrier.LockTime ?? DateTimeOffset.UtcNow));
-        AddParameter(command, "@message_header", barrier.MessageHeader);
-        AddParameter(command, "@exchange", barrier.Exchange);
-        AddParameter(command, "@routing_key", barrier.RoutingKey);
-        AddParameter(command, "@update_time", ToDbTime(barrier.UpdateTime));
-        AddParameter(command, "@consumer_name", barrier.ConsumerName);
-        AddParameter(command, "@message_id", barrier.MessageId);
-        AddParameter(command, "@expire_time", ToDbTime(expireTime));
-
-        var rows = await command.ExecuteNonQueryAsync(cancellationToken);
-        if (rows > 0)
-        {
-            return InboxBarrierEnterResult.Entered;
-        }
-
-        current = await GetInboxStatusAsync(command, barrier.ConsumerName, barrier.MessageId, cancellationToken);
-        if (current != null && current.Value.Status == (int)MessageStatus.Succeeded)
-        {
-            return InboxBarrierEnterResult.AlreadyCompleted;
-        }
-
-        return InboxBarrierEnterResult.Busy;
-    }
-
-    private async Task<(int Status, DateTimeOffset? LockTime)?> GetInboxStatusAsync(
-        DbCommand command,
-        string consumerName,
-        long messageId,
-        CancellationToken cancellationToken)
-    {
-        command.Parameters.Clear();
-        command.CommandText =
-            $"""
-            SELECT `status`, `lock_time`
-            FROM {_inboxTable}
-            WHERE `consumer_name` = @consumer_name AND `message_id` = @message_id
-            LIMIT 1;
-            """;
-
-        AddParameter(command, "@consumer_name", consumerName);
-        AddParameter(command, "@message_id", messageId);
-
-        using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        if (!await reader.ReadAsync(cancellationToken))
-        {
-            return null;
-        }
-
-        var status = Convert.ToInt32(reader["status"], CultureInfo.InvariantCulture);
-        DateTimeOffset? lockTime = null;
-        if (!reader.IsDBNull(reader.GetOrdinal("lock_time")))
-        {
-            lockTime = ReadDateTimeOffset(reader["lock_time"]);
-        }
-
-        return (status, lockTime);
-    }
-
     private static OutboxMessageEntity ReadOutbox(DbDataReader reader)
     {
         return new OutboxMessageEntity
@@ -650,6 +626,18 @@ public sealed class MySqlTransactionDatabaseProvider : IDatabaseProvider, IDatab
         return time.UtcDateTime;
     }
 
+    private static string AddIds(DbCommand command, IReadOnlyList<long> ids)
+    {
+        var names = new string[ids.Count];
+        for (int i = 0; i < ids.Count; i++)
+        {
+            names[i] = "@id" + i.ToString(CultureInfo.InvariantCulture);
+            AddParameter(command, names[i], ids[i]);
+        }
+
+        return string.Join(",", names);
+    }
+
     private static void AddParameter(DbCommand command, string name, object value)
     {
         var parameter = command.CreateParameter();
@@ -668,5 +656,66 @@ public sealed class MySqlTransactionDatabaseProvider : IDatabaseProvider, IDatab
     private static string Quote(string name)
     {
         return $"`{name.Replace("`", "``", StringComparison.Ordinal)}`";
+    }
+
+    private async Task<InboxBarrierEnterResult> TryUpdateInboxBarrierAsync(
+        DbCommand command,
+        InboxBarrierEntity barrier,
+        TimeSpan lockTimeout,
+        CancellationToken cancellationToken)
+    {
+        var expireTime = (barrier.LockTime ?? DateTimeOffset.UtcNow).Add(-lockTimeout);
+
+        command.Parameters.Clear();
+        command.CommandText =
+            $"""
+            UPDATE {_inboxTable}
+            SET
+                `status` = @processing,
+                `lock_id` = @lock_id,
+                `lock_time` = @lock_time,
+                `message_header` = @message_header,
+                `exchange` = @exchange,
+                `routing_key` = @routing_key,
+                `update_time` = @update_time
+            WHERE
+                `consumer_name` = @consumer_name
+                AND `message_id` = @message_id
+                AND `status` <> @succeeded
+                AND (`status` <> @processing OR `lock_time` IS NULL OR `lock_time` < @expire_time);
+            """;
+
+        AddParameter(command, "@processing", (int)MessageStatus.Processing);
+        AddParameter(command, "@succeeded", (int)MessageStatus.Succeeded);
+        AddParameter(command, "@lock_id", barrier.LockId);
+        AddParameter(command, "@lock_time", ToDbTime(barrier.LockTime ?? DateTimeOffset.UtcNow));
+        AddParameter(command, "@message_header", barrier.MessageHeader);
+        AddParameter(command, "@exchange", barrier.Exchange);
+        AddParameter(command, "@routing_key", barrier.RoutingKey);
+        AddParameter(command, "@update_time", ToDbTime(barrier.UpdateTime));
+        AddParameter(command, "@consumer_name", barrier.ConsumerName);
+        AddParameter(command, "@message_id", barrier.MessageId);
+        AddParameter(command, "@expire_time", ToDbTime(expireTime));
+
+        var rows = await command.ExecuteNonQueryAsync(cancellationToken);
+        if (rows > 0)
+        {
+            return InboxBarrierEnterResult.Entered;
+        }
+
+        command.Parameters.Clear();
+        command.CommandText =
+            $"""
+            SELECT `status` FROM {_inboxTable}
+            WHERE `consumer_name` = @consumer_name AND `message_id` = @message_id
+            FOR UPDATE;
+            """;
+        AddParameter(command, "@consumer_name", barrier.ConsumerName);
+        AddParameter(command, "@message_id", barrier.MessageId);
+
+        var status = await command.ExecuteScalarAsync(cancellationToken);
+        return Convert.ToInt32(status, CultureInfo.InvariantCulture) == (int)MessageStatus.Succeeded
+            ? InboxBarrierEnterResult.AlreadyCompleted
+            : InboxBarrierEnterResult.Busy;
     }
 }

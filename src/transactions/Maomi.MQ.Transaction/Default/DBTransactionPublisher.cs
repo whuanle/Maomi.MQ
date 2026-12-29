@@ -10,7 +10,6 @@ using Microsoft.Extensions.DependencyInjection;
 using RabbitMQ.Client;
 using System.Data.Common;
 using System.Globalization;
-using System.Transactions;
 
 namespace Maomi.MQ.Transaction.Default;
 
@@ -35,6 +34,13 @@ public class DBTransactionPublisher : DefaultMessagePublisher, IDBTransactionPub
     internal DBTransactionPublisher(DefaultMessagePublisher publisher, DbConnection dbConnection, DbTransaction dbTransaction)
         : base(publisher)
     {
+        ArgumentNullException.ThrowIfNull(dbConnection);
+        ArgumentNullException.ThrowIfNull(dbTransaction);
+        if (!ReferenceEquals(dbConnection, dbTransaction.Connection))
+        {
+            throw new InvalidOperationException("The provided dbConnection does not match dbTransaction.Connection.");
+        }
+
         _hasConnection = true;
         _dbConnection = dbConnection;
         _dbTransaction = dbTransaction;
@@ -56,10 +62,20 @@ public class DBTransactionPublisher : DefaultMessagePublisher, IDBTransactionPub
     }
 
     /// <inheritdoc/>
-    public override async Task PublishChannelAsync<TMessage>(IChannel channel, string exchange, string reoutingKey, TMessage message, BasicProperties properties, CancellationToken cancellationToken = default)
+    public override Task CustomPublishAsync<TMessage>(string exchange, string routingKey, TMessage message, BasicProperties? properties = null, CancellationToken cancellationToken = default)
     {
-        _ = channel;
+        // Registration is a database-only operation, even when RabbitMQ is unavailable.
+        return RegisterAsync(exchange, routingKey, message, properties, cancellationToken);
+    }
 
+    /// <inheritdoc/>
+    public override Task PublishChannelAsync<TMessage>(IChannel channel, string exchange, string reoutingKey, TMessage message, BasicProperties properties, CancellationToken cancellationToken = default)
+    {
+        return RegisterAsync(exchange, reoutingKey, message, properties, cancellationToken);
+    }
+
+    private async Task RegisterAsync<TMessage>(string exchange, string reoutingKey, TMessage message, BasicProperties? properties, CancellationToken cancellationToken)
+    {
         if (message is null)
         {
             throw new ArgumentNullException(nameof(message));
@@ -71,6 +87,11 @@ public class DBTransactionPublisher : DefaultMessagePublisher, IDBTransactionPub
             {
                 DeliveryMode = DeliveryModes.Persistent
             };
+        }
+
+        if (!properties.IsDeliveryModePresent())
+        {
+            properties.DeliveryMode = DeliveryModes.Persistent;
         }
 
         var serializer = _serializerSelector.GetSerializer(message);
@@ -85,7 +106,7 @@ public class DBTransactionPublisher : DefaultMessagePublisher, IDBTransactionPub
             Timestamp = DateTimeOffset.UtcNow,
             AppId = _mqOptions.AppName,
             ContentType = serializer.ContentType,
-            Type = message.GetType().FullName ?? typeof(TMessage).FullName,
+            Type = message.GetType().FullName ?? typeof(TMessage).FullName ?? typeof(TMessage).Name,
             Exchange = exchange,
             RoutingKey = reoutingKey,
             Properties = properties
@@ -126,19 +147,8 @@ public class DBTransactionPublisher : DefaultMessagePublisher, IDBTransactionPub
             await connection.OpenAsync(cancellationToken);
         }
 
-        using var scope = new TransactionScope(
-            TransactionScopeOption.Required,
-            new TransactionOptions
-            {
-                IsolationLevel = System.Transactions.IsolationLevel.ReadCommitted
-            },
-            TransactionScopeAsyncFlowOption.Enabled);
-
-        using (var command = connection.CreateCommand())
-        {
-            await _databaseProvider.InsertOutboxAsync(command, outbox, cancellationToken);
-        }
-
-        scope.Complete();
+        // Opening the connection enlists it in the caller's ambient transaction.
+        using var insert = connection.CreateCommand();
+        await _databaseProvider.InsertOutboxAsync(insert, outbox, cancellationToken);
     }
 }

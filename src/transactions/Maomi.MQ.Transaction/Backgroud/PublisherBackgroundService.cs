@@ -11,10 +11,8 @@ using Maomi.MQ.Transaction.Models;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
-using RabbitMQ.Client;
 using System.Data;
 using System.Data.Common;
-using System.Globalization;
 
 namespace Maomi.MQ.Transaction.Backgroud;
 
@@ -27,8 +25,6 @@ public class PublisherBackgroundService : BackgroundService
     private readonly IServiceScopeFactory _serviceScopeFactory;
     private readonly ConnectionPool _connectionPool;
     private readonly ILogger<PublisherBackgroundService> _logger;
-
-    private DbConnection? _dbConnection;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="PublisherBackgroundService"/> class.
@@ -50,46 +46,21 @@ public class PublisherBackgroundService : BackgroundService
     }
 
     /// <inheritdoc/>
-    public override async Task StopAsync(CancellationToken cancellationToken)
-    {
-        await base.StopAsync(cancellationToken);
-
-        if (_dbConnection != null)
-        {
-            await _dbConnection.DisposeAsync();
-            _dbConnection = null;
-        }
-    }
-
-    /// <inheritdoc/>
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    public override async Task StartAsync(CancellationToken cancellationToken)
     {
         if (_transactionOptions.AutoCreateTable)
         {
-            await EnsureTableAsync(stoppingToken);
+            await EnsureTableAsync(cancellationToken);
         }
 
-        while (!stoppingToken.IsCancellationRequested)
-        {
-            try
-            {
-                var handled = await ProcessOnceAsync(stoppingToken);
-                if (handled > 0)
-                {
-                    continue;
-                }
-            }
-            catch (OperationCanceledException)
-            {
-                break;
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Outbox dispatcher loop failed.");
-            }
+        await base.StartAsync(cancellationToken);
+    }
 
-            await Task.Delay(_transactionOptions.Publisher.ScanDbInterval, stoppingToken);
-        }
+    /// <inheritdoc/>
+    protected override Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        return Task.WhenAll(Enumerable.Range(0, _transactionOptions.Publisher.DispatchConcurrency)
+            .Select(_ => RunDispatcherAsync(stoppingToken)));
     }
 
     private static string Truncate(string value, int maxLength)
@@ -107,29 +78,61 @@ public class PublisherBackgroundService : BackgroundService
         return value[..maxLength];
     }
 
-    private async Task<int> ProcessOnceAsync(CancellationToken cancellationToken)
+    private async Task RunDispatcherAsync(CancellationToken stoppingToken)
     {
-        using var scope = _serviceScopeFactory.CreateScope();
+        await using var channel = new OutboxChannel(_connectionPool);
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            try
+            {
+                var handled = await ProcessOnceAsync(channel, stoppingToken);
+                if (handled > 0)
+                {
+                    continue;
+                }
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Outbox dispatcher loop failed.");
+            }
+
+            await Task.Delay(_transactionOptions.Publisher.ScanDbInterval, stoppingToken);
+        }
+    }
+
+    private async Task<int> ProcessOnceAsync(OutboxChannel channel, CancellationToken cancellationToken)
+    {
+        await using var scope = _serviceScopeFactory.CreateAsyncScope();
         var serviceProvider = scope.ServiceProvider;
         var databaseProvider = serviceProvider.GetRequiredService<IDatabaseProvider>();
-        var dbConnection = await GetDbConnectionAsync(serviceProvider, cancellationToken);
+        await using var dbConnection = _transactionOptions.Connection(serviceProvider);
+        if (dbConnection.State != ConnectionState.Open)
+        {
+            await dbConnection.OpenAsync(cancellationToken);
+        }
 
+        var lockId = $"{_transactionOptions.NodeId}:{Guid.NewGuid():N}";
+        var claimedAt = DateTimeOffset.UtcNow;
         int lockCount;
-        using (var transaction = dbConnection.BeginTransaction(IsolationLevel.ReadCommitted))
+        await using (var transaction = await dbConnection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken))
         {
             using var lockCommand = dbConnection.CreateCommand();
             lockCommand.Transaction = transaction;
 
             lockCount = await databaseProvider.TryLockOutboxBatchAsync(
                 lockCommand,
-                _transactionOptions.NodeId,
-                DateTimeOffset.UtcNow,
+                lockId,
+                claimedAt,
                 _transactionOptions.Publisher.LockTimeout,
                 _transactionOptions.Publisher.MaxRetry,
                 _transactionOptions.Publisher.MaxFetchCountPerLoop,
                 cancellationToken);
 
-            transaction.Commit();
+            await transaction.CommitAsync(cancellationToken);
         }
 
         if (lockCount <= 0)
@@ -142,7 +145,7 @@ public class PublisherBackgroundService : BackgroundService
         {
             messages = await databaseProvider.GetLockedOutboxBatchAsync(
                 queryCommand,
-                _transactionOptions.NodeId,
+                lockId,
                 _transactionOptions.Publisher.MaxFetchCountPerLoop,
                 cancellationToken);
         }
@@ -153,62 +156,106 @@ public class PublisherBackgroundService : BackgroundService
         }
 
         var publisher = serviceProvider.GetRequiredService<IChannelMessagePublisher>();
-        var channel = _connectionPool.Get().DefaultChannel;
-
-        int handled = 0;
-        foreach (var message in messages)
+        var batch = databaseProvider as IOutboxBatchProvider;
+        var batchSize = batch == null ? 1 : _transactionOptions.Publisher.ConfirmBatchSize;
+        var confirmed = new List<long>(batchSize);
+        var handled = 0;
+        try
         {
-            cancellationToken.ThrowIfCancellationRequested();
-
-            var success = await DispatchOneAsync(serviceProvider, databaseProvider, dbConnection, channel, publisher, message, cancellationToken);
-            if (success)
+            foreach (var message in messages)
             {
-                handled++;
+                cancellationToken.ThrowIfCancellationRequested();
+
+                // Do not start more sends from a stale snapshot after a slow publish or pause.
+                if (DateTimeOffset.UtcNow - claimedAt >= _transactionOptions.Publisher.LockTimeout)
+                {
+                    break;
+                }
+
+                if (await DispatchOneAsync(serviceProvider, databaseProvider, dbConnection, channel, publisher, message, cancellationToken))
+                {
+                    confirmed.Add(message.MessageId);
+                    handled++;
+                }
+
+                if (confirmed.Count == batchSize)
+                {
+                    await FlushAsync();
+                }
             }
+        }
+        finally
+        {
+            // Finish recording acknowledgements even on cooperative shutdown.
+            await FlushAsync();
         }
 
         return handled;
+
+        async Task FlushAsync()
+        {
+            if (confirmed.Count == 0)
+            {
+                return;
+            }
+
+            using var command = dbConnection.CreateCommand();
+            var expected = confirmed.Count;
+            try
+            {
+                int updated;
+                if (batch != null)
+                {
+                    updated = await batch.MarkConfirmedAsync(command, lockId, confirmed, DateTimeOffset.UtcNow, CancellationToken.None);
+                }
+                else
+                {
+                    await using var tx = await dbConnection.BeginTransactionAsync(IsolationLevel.ReadCommitted);
+                    command.Transaction = tx;
+                    updated = await databaseProvider.MarkOutboxSucceededAsync(command, confirmed[0], lockId, DateTimeOffset.UtcNow) ? 1 : 0;
+                    await tx.CommitAsync();
+                }
+
+                if (updated != expected)
+                {
+                    _logger.LogWarning("Outbox lease {LockId} completed {Updated} of {Expected} confirmed messages.", lockId, updated, expected);
+                }
+            }
+            finally
+            {
+                confirmed.Clear();
+            }
+        }
     }
 
     private async Task<bool> DispatchOneAsync(
         IServiceProvider serviceProvider,
         IDatabaseProvider databaseProvider,
         DbConnection dbConnection,
-        IChannel channel,
+        OutboxChannel channel,
         IChannelMessagePublisher publisher,
         OutboxMessageEntity message,
         CancellationToken cancellationToken)
     {
+        var header = new MessageHeader
+        {
+            Id = MessageIdConverter.ToText(message.MessageId),
+            Exchange = message.Exchange,
+            RoutingKey = message.RoutingKey,
+            Timestamp = message.CreateTime,
+        };
+
         try
         {
-            var header = TransactionMessageStorageSerializer.DeserializeHeader(message.MessageHeader, _transactionOptions.JsonSerializerOptions);
-            if (string.IsNullOrWhiteSpace(header.Id))
-            {
-                header = new MessageHeader
-                {
-                    Id = message.MessageId.ToString(CultureInfo.InvariantCulture),
-                    Exchange = message.Exchange,
-                    RoutingKey = message.RoutingKey,
-                    Timestamp = DateTimeOffset.UtcNow,
-                };
-            }
-
+            var stored = TransactionMessageStorageSerializer.DeserializeHeader(message.MessageHeader, _transactionOptions.JsonSerializerOptions);
+            header = stored with { Id = header.Id, Exchange = message.Exchange, RoutingKey = message.RoutingKey };
             var properties = TransactionMessageStorageSerializer.CreateBasicProperties(header);
             properties.MessageId = header.Id;
-
             var bytes = TransactionMessageStorageSerializer.DeserializeBody(message.MessageBody);
 
-            if (message.RetryCount > 0)
-            {
-                var delay = _transactionOptions.Publisher.RetryInterval(serviceProvider, message.RoutingKey, header, message.RetryCount);
-                if (delay > TimeSpan.Zero)
-                {
-                    await Task.Delay(delay, cancellationToken);
-                }
-            }
-
+            // The claim query already checks next_retry_time. Never sleep while holding a lease.
             await publisher.PublishChannelAsync(
-                channel,
+                await channel.GetAsync(cancellationToken),
                 message.Exchange,
                 message.RoutingKey,
                 header,
@@ -216,26 +263,11 @@ public class PublisherBackgroundService : BackgroundService
                 properties,
                 cancellationToken);
 
-            using var tx = dbConnection.BeginTransaction(IsolationLevel.ReadCommitted);
-            using var command = dbConnection.CreateCommand();
-            command.Transaction = tx;
-
-            var updated = await databaseProvider.MarkOutboxSucceededAsync(
-                command,
-                message.MessageId,
-                _transactionOptions.NodeId,
-                DateTimeOffset.UtcNow,
-                cancellationToken);
-
-            if (!updated)
-            {
-                tx.Rollback();
-                _logger.LogWarning("Outbox success status not updated for message {MessageId}.", message.MessageId);
-                return false;
-            }
-
-            tx.Commit();
             return true;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -243,21 +275,9 @@ public class PublisherBackgroundService : BackgroundService
 
             try
             {
-                using var tx = dbConnection.BeginTransaction(IsolationLevel.ReadCommitted);
+                await using var tx = await dbConnection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
                 using var command = dbConnection.CreateCommand();
                 command.Transaction = tx;
-
-                var header = TransactionMessageStorageSerializer.DeserializeHeader(message.MessageHeader, _transactionOptions.JsonSerializerOptions);
-                if (string.IsNullOrWhiteSpace(header.Id))
-                {
-                    header = new MessageHeader
-                    {
-                        Id = message.MessageId.ToString(CultureInfo.InvariantCulture),
-                        Exchange = message.Exchange,
-                        RoutingKey = message.RoutingKey,
-                        Timestamp = DateTimeOffset.UtcNow,
-                    };
-                }
 
                 var delay = _transactionOptions.Publisher.RetryInterval(
                     serviceProvider,
@@ -275,7 +295,7 @@ public class PublisherBackgroundService : BackgroundService
                 var updated = await databaseProvider.MarkOutboxFailedAsync(
                     command,
                     message.MessageId,
-                    _transactionOptions.NodeId,
+                    message.LockId,
                     DateTimeOffset.UtcNow,
                     nextRetryTime,
                     error,
@@ -283,11 +303,11 @@ public class PublisherBackgroundService : BackgroundService
 
                 if (updated)
                 {
-                    tx.Commit();
+                    await tx.CommitAsync(cancellationToken);
                 }
                 else
                 {
-                    tx.Rollback();
+                    await tx.RollbackAsync(cancellationToken);
                 }
             }
             catch (Exception dbEx)
@@ -295,15 +315,17 @@ public class PublisherBackgroundService : BackgroundService
                 _logger.LogError(dbEx, "Update outbox failed state failed, messageId {MessageId}.", message.MessageId);
             }
 
-            var retryHandler = serviceProvider.GetService<IRetryTransactionHandler>();
-            if (retryHandler != null)
+            try
             {
-                await retryHandler.HandleSendFailedAsync(
-                    message.Exchange,
-                    message.RoutingKey,
-                    message,
-                    ex,
-                    cancellationToken);
+                var retryHandler = serviceProvider.GetService<IRetryTransactionHandler>();
+                if (retryHandler != null)
+                {
+                    await retryHandler.HandleSendFailedAsync(message.Exchange, message.RoutingKey, message, ex, cancellationToken);
+                }
+            }
+            catch (Exception handlerError) when (!cancellationToken.IsCancellationRequested)
+            {
+                _logger.LogError(handlerError, "Failure callback threw for outbox message {MessageId}.", message.MessageId);
             }
 
             return false;
@@ -312,27 +334,16 @@ public class PublisherBackgroundService : BackgroundService
 
     private async Task EnsureTableAsync(CancellationToken cancellationToken)
     {
-        using var scope = _serviceScopeFactory.CreateScope();
+        await using var scope = _serviceScopeFactory.CreateAsyncScope();
         var serviceProvider = scope.ServiceProvider;
         var databaseProvider = serviceProvider.GetRequiredService<IDatabaseProvider>();
-        var dbConnection = await GetDbConnectionAsync(serviceProvider, cancellationToken);
+        await using var dbConnection = _transactionOptions.Connection(serviceProvider);
+        if (dbConnection.State != ConnectionState.Open)
+        {
+            await dbConnection.OpenAsync(cancellationToken);
+        }
 
         using var command = dbConnection.CreateCommand();
         await databaseProvider.EnsureTablesExistAsync(command, cancellationToken);
-    }
-
-    private async Task<DbConnection> GetDbConnectionAsync(IServiceProvider serviceProvider, CancellationToken cancellationToken)
-    {
-        if (_dbConnection == null)
-        {
-            _dbConnection = _transactionOptions.Connection(serviceProvider);
-        }
-
-        if (_dbConnection.State != ConnectionState.Open)
-        {
-            await _dbConnection.OpenAsync(cancellationToken);
-        }
-
-        return _dbConnection;
     }
 }

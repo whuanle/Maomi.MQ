@@ -61,9 +61,10 @@ public sealed class TransactionOutboxPublisher : ITransactionOutboxPublisher
         _connectionPool = connectionPool;
         _logger = logger;
         _outbox = outbox;
-        _messageHeader = messageHeader;
+        // A caller can reuse or mutate the supplied properties before commit.
+        _properties = TransactionMessageStorageSerializer.CreateBasicProperties(messageHeader with { Properties = properties });
+        _messageHeader = messageHeader with { Properties = _properties };
         _body = body;
-        _properties = properties;
     }
 
     /// <inheritdoc/>
@@ -81,7 +82,7 @@ public sealed class TransactionOutboxPublisher : ITransactionOutboxPublisher
     /// <inheritdoc/>
     public async Task PublishAsync(CancellationToken cancellationToken = default)
     {
-        using var connection = _transactionOptions.Connection(_serviceProvider);
+        await using var connection = _transactionOptions.Connection(_serviceProvider);
         if (connection.State != ConnectionState.Open)
         {
             await connection.OpenAsync(cancellationToken);
@@ -90,7 +91,7 @@ public sealed class TransactionOutboxPublisher : ITransactionOutboxPublisher
         var dispatchLockId = $"{_transactionOptions.NodeId}:{Guid.NewGuid():N}";
         var now = DateTimeOffset.UtcNow;
 
-        using (var tx = connection.BeginTransaction(IsolationLevel.ReadCommitted))
+        await using (var tx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken))
         {
             using var lockCommand = connection.CreateCommand();
             lockCommand.Transaction = tx;
@@ -103,17 +104,18 @@ public sealed class TransactionOutboxPublisher : ITransactionOutboxPublisher
 
             if (!acquired)
             {
-                tx.Rollback();
+                await tx.RollbackAsync(cancellationToken);
                 return;
             }
 
-            tx.Commit();
+            await tx.CommitAsync(cancellationToken);
         }
 
         try
         {
+            await using var channel = new OutboxChannel(_connectionPool);
             await _publisher.PublishChannelAsync(
-                channel: _connectionPool.Get().DefaultChannel,
+                channel: await channel.GetAsync(cancellationToken),
                 exchange: _outbox.Exchange,
                 routingKey: _outbox.RoutingKey,
                 messageHeader: _messageHeader,
@@ -121,7 +123,7 @@ public sealed class TransactionOutboxPublisher : ITransactionOutboxPublisher
                 properties: _properties,
                 cancellationToken: cancellationToken);
 
-            using var tx = connection.BeginTransaction(IsolationLevel.ReadCommitted);
+            await using var tx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
             using var successCommand = connection.CreateCommand();
             successCommand.Transaction = tx;
             var marked = await _databaseProvider.MarkOutboxSucceededAsync(
@@ -133,17 +135,17 @@ public sealed class TransactionOutboxPublisher : ITransactionOutboxPublisher
 
             if (!marked)
             {
-                tx.Rollback();
+                await tx.RollbackAsync(cancellationToken);
                 throw new InvalidOperationException($"Outbox message {_outbox.MessageId} was published but failed to mark as succeeded.");
             }
 
-            tx.Commit();
+            await tx.CommitAsync(cancellationToken);
         }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Immediate outbox publish failed for message {MessageId}.", _outbox.MessageId);
 
-            using var tx = connection.BeginTransaction(IsolationLevel.ReadCommitted);
+            await using var tx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
             using var failCommand = connection.CreateCommand();
             failCommand.Transaction = tx;
             var delay = _transactionOptions.Publisher.RetryInterval(_serviceProvider, _outbox.RoutingKey, _messageHeader, _outbox.RetryCount + 1);
@@ -164,11 +166,11 @@ public sealed class TransactionOutboxPublisher : ITransactionOutboxPublisher
 
             if (!updated)
             {
-                tx.Rollback();
+                await tx.RollbackAsync(cancellationToken);
                 throw new InvalidOperationException($"Outbox message {_outbox.MessageId} failed to update retry state after publish exception.", ex);
             }
 
-            tx.Commit();
+            await tx.CommitAsync(cancellationToken);
             throw;
         }
     }

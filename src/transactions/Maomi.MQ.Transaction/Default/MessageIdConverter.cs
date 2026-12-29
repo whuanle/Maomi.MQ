@@ -17,9 +17,9 @@ internal static class MessageIdConverter
             throw new InvalidOperationException($"MessageId is required from {source}.");
         }
 
-        if (!long.TryParse(messageId, NumberStyles.Integer, CultureInfo.InvariantCulture, out var value))
+        if (!long.TryParse(messageId, NumberStyles.Integer, CultureInfo.InvariantCulture, out var value) || value <= 0)
         {
-            throw new InvalidOperationException($"MessageId '{messageId}' from {source} is invalid. Transaction module requires a 64-bit integer id.");
+            throw new InvalidOperationException($"MessageId '{messageId}' from {source} is invalid. Transaction module requires a positive 64-bit integer id.");
         }
 
         return value;

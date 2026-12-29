@@ -71,7 +71,9 @@ await transaction.CommitAsync(cancellationToken);
 await pendingMessage.PublishAsync(cancellationToken);
 ```
 
-若进程在提交后、发送前退出，Outbox 记录仍可由后台 publisher 扫描重试。消息可能重复送达，消费业务仍应保持幂等。
+`PublishAsync` 是可选的立即投递。数据库一旦提交，即使立即发送抛错，也不要重新执行下单事务。后台服务会扫描已提交的记录，使用发布确认跟踪 RabbitMQ 的接收结果。无路由等失败会保存错误，按 `next_retry_time` 重试。默认累计失败 5 次后停止自动投递，记录仍保留。可用 `message_id` 查询状态。
+
+如果 RabbitMQ 已确认，而进程在写回数据库之前退出，锁过期后可能再次发送。业务应使用稳定的消费者名称和消息 ID 去重。自定义 `BasicProperties.MessageId` 时请传入正的 64 位整数文本，未指定时自动生成。
 
 ## 消费端：Inbox Barrier
 
@@ -89,6 +91,45 @@ await barrierService.ExecuteInBarrierAsync(
 ```
 
 Barrier 的去重键与 consumer name 有关；同一消息由不同 consumer 处理时，使用稳定且有区分度的 consumer 名称。
+
+已完成的消息自动跳过。若已有处理者持有未过期的锁，`ExecuteInBarrierAsync` 抛出异常让上层重试。业务写入和新 Outbox 必须使用回调提供的连接及事务。回调失败时，支持保存点的数据库可以撤销该回调的写入并保留失败信息。
+
+## 配置与清理
+
+在 `AddMaomiMQTransaction` 中只覆盖需要调整的选项即可，其他字段保留默认值。
+
+```csharp
+options.Publisher = new MQPublisherTransactionOptions
+{
+    TableName = "orders_outbox",
+    MaxFetchCountPerLoop = 50
+};
+options.Consumer = new MQConsumerTransactionOptions { TableName = "orders_inbox" };
+options.Cleanup = new MQTransactionCleanupOptions { Enabled = true, KeepCompletedDays = 14 };
+```
+
+以上类型位于 `Maomi.MQ.Transaction.Models`。连接工厂应每次返回新的连接对象。默认每秒扫描一次，每批最多 20 条，锁超时 30 秒。按整批发送耗时设置 `LockTimeout`。清理仅删除成功记录，删除 Inbox 后历史消息重放可能再次执行业务。若同时配置 `MaxCompletedCount` 和天数，任一条件都可能提前清除去重记录。
+
+## 并发投递与锁
+
+以下配置适用于有持续积压、允许并行投递的 MySQL 8 或 PostgreSQL 服务。每条消息仍然要收到 RabbitMQ 的发布确认。
+
+```csharp
+options.Publisher = new MQPublisherTransactionOptions
+{
+    DispatchConcurrency = 4,
+    MaxFetchCountPerLoop = 32,
+    ConfirmBatchSize = 8,
+    ScanDbInterval = TimeSpan.FromMilliseconds(100),
+    LockTimeout = TimeSpan.FromSeconds(30)
+};
+```
+
+- `DispatchConcurrency` 默认为 1。每路独立申请作用域、数据库连接和 RabbitMQ 通道，通道串行发送并复用。两个服务实例各设为 4 时最多有 8 路后台投递，还要给业务请求、立即发送和消费者预留连接。并行投递不保证业务顺序。
+- `MaxFetchCountPerLoop` 是每路一次认领的上限。锁只在认领 SQL 事务中持有。提交后通过唯一的 `lock_id` 标记所有权，超时后其他节点可接管。超过整批锁期限就不再从旧批次启动新的发送。已在途的消息仍可能重复送达。
+- `ConfirmBatchSize` 默认为 8，控制 MySQL 和 PostgreSQL 每次成功状态更新包含的已确认消息数。尾批会立即写回。进程在写回前退出时，已确认的消息也可能重投。希望缩小这个窗口时设为 1。立即发送始终逐条更新。
+- 消费侧的 `ProcessingTimeout` 用于接管已提交且超时的处理中记录。正在执行的业务事务仍持有数据库行锁，重复请求可能等待。把 HTTP 调用和耗时计算移出持锁区间，批量修改多行时按稳定键排序。死锁导致事务中止后，用原消息 ID 和新的事务重试整个操作。
+- 清理器使用数据库会话锁协调同一对表的清理。使用数据库代理时请为清理提供会话绑定的连接，避免在事务间切换物理连接。
 
 ## 数据库 provider
 

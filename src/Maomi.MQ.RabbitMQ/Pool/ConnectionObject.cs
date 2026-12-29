@@ -20,17 +20,19 @@ public class ConnectionObject : IDisposeConnectionObject
 {
     protected Lazy<IConnection> _connection;
     protected Lazy<IChannel> _channel;
+    private readonly Func<IConnection> _createConnection;
+    private readonly Func<IChannel> _createChannel;
     private bool disposedValue;
 
     /// <summary>
     /// IConnection.
     /// </summary>
-    public IConnection Connection => _connection.Value;
+    public IConnection Connection => GetOrRetry(ref _connection, _createConnection);
 
     /// <summary>
     /// IChannel.
     /// </summary>
-    public IChannel DefaultChannel => _channel.Value;
+    public IChannel DefaultChannel => GetOrRetry(ref _channel, _createChannel);
 
     /// <summary>
     /// Initializes a new instance of the <see cref="ConnectionObject"/> class.
@@ -38,8 +40,10 @@ public class ConnectionObject : IDisposeConnectionObject
     /// <param name="mqOptions"></param>
     public ConnectionObject(MqOptions mqOptions)
     {
-        _connection = new Lazy<IConnection>(() => mqOptions.ConnectionFactory.CreateConnectionAsync().Result);
-        _channel = new Lazy<IChannel>(() => _connection.Value.CreateChannelAsync().Result);
+        _createConnection = () => mqOptions.ConnectionFactory.CreateConnectionAsync().GetAwaiter().GetResult();
+        _createChannel = () => Connection.CreateChannelAsync().GetAwaiter().GetResult();
+        _connection = new Lazy<IConnection>(_createConnection);
+        _channel = new Lazy<IChannel>(_createChannel);
     }
 
     /// <inheritdoc/>
@@ -55,6 +59,8 @@ public class ConnectionObject : IDisposeConnectionObject
     /// <param name="connectionObject"></param>
     protected ConnectionObject(ConnectionObject connectionObject)
     {
+        _createConnection = connectionObject._createConnection;
+        _createChannel = connectionObject._createChannel;
         _connection = connectionObject._connection;
         _channel = connectionObject._channel;
     }
@@ -77,6 +83,21 @@ public class ConnectionObject : IDisposeConnectionObject
             }
 
             disposedValue = true;
+        }
+    }
+
+    private static T GetOrRetry<T>(ref Lazy<T> resource, Func<T> create)
+    {
+        var current = Volatile.Read(ref resource);
+        try
+        {
+            return current.Value;
+        }
+        catch
+        {
+            // Lazy caches factory exceptions. Let the next dispatch retry the initial connection.
+            Interlocked.CompareExchange(ref resource, new Lazy<T>(create), current);
+            throw;
         }
     }
 

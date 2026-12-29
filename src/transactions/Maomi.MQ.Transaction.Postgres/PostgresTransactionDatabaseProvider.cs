@@ -6,7 +6,6 @@
 
 using Maomi.MQ.Transaction.Database;
 using Maomi.MQ.Transaction.Models;
-using Npgsql;
 using System.Data.Common;
 using System.Globalization;
 
@@ -15,7 +14,7 @@ namespace Maomi.MQ.Transaction.Postgres;
 /// <summary>
 /// PostgreSQL transaction database provider.
 /// </summary>
-public sealed class PostgresTransactionDatabaseProvider : IDatabaseProvider, IDatabaseProviderNamed
+public sealed class PostgresTransactionDatabaseProvider : IDatabaseProvider, IDatabaseProviderNamed, IOutboxBatchProvider, ITransactionCleanupLock
 {
     private readonly string _outboxTable;
     private readonly string _inboxTable;
@@ -36,63 +35,35 @@ public sealed class PostgresTransactionDatabaseProvider : IDatabaseProvider, IDa
     /// <inheritdoc/>
     public async Task EnsureTablesExistAsync(DbCommand command, CancellationToken cancellationToken = default)
     {
-        await ExecuteAsync(
-            command,
-            $"""
-            CREATE TABLE IF NOT EXISTS {_outboxTable} (
-              message_id bigint NOT NULL,
-              exchange varchar(256) NOT NULL,
-              routing_key varchar(256) NOT NULL,
-              message_header text NOT NULL,
-              message_body text NOT NULL,
-              message_text text NOT NULL,
-              status int NOT NULL,
-              retry_count int NOT NULL,
-              next_retry_time timestamptz NOT NULL,
-              lock_id varchar(128) NOT NULL,
-              lock_time timestamptz NULL,
-              last_error text NOT NULL,
-              create_time timestamptz NOT NULL,
-              update_time timestamptz NOT NULL,
-              PRIMARY KEY (message_id)
-            );
-            """,
-            cancellationToken);
+        // Concurrent CREATE TABLE IF NOT EXISTS statements can still race in pg_type.
+        // Serialize the schema setup only, and release the advisory lock on transaction end.
+        await using var owned = command.Transaction == null
+            ? await command.Connection!.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, cancellationToken)
+            : null;
+        if (owned != null)
+        {
+            command.Transaction = owned;
+        }
 
-        await ExecuteAsync(
-            command,
-            $"CREATE INDEX IF NOT EXISTS ix_outbox_status_next_retry ON {_outboxTable} (status, next_retry_time);",
-            cancellationToken);
-
-        await ExecuteAsync(
-            command,
-            $"CREATE INDEX IF NOT EXISTS ix_outbox_lock_time ON {_outboxTable} (lock_time);",
-            cancellationToken);
-
-        await ExecuteAsync(
-            command,
-            $"""
-            CREATE TABLE IF NOT EXISTS {_inboxTable} (
-              consumer_name varchar(200) NOT NULL,
-              message_id bigint NOT NULL,
-              message_header text NOT NULL,
-              exchange varchar(256) NOT NULL,
-              routing_key varchar(256) NOT NULL,
-              status int NOT NULL,
-              lock_id varchar(128) NOT NULL,
-              lock_time timestamptz NULL,
-              last_error text NOT NULL,
-              create_time timestamptz NOT NULL,
-              update_time timestamptz NOT NULL,
-              PRIMARY KEY (consumer_name, message_id)
-            );
-            """,
-            cancellationToken);
-
-        await ExecuteAsync(
-            command,
-            $"CREATE INDEX IF NOT EXISTS ix_inbox_status_lock_time ON {_inboxTable} (status, lock_time);",
-            cancellationToken);
+        try
+        {
+            command.Parameters.Clear();
+            command.CommandText = "SELECT pg_advisory_xact_lock(hashtextextended(@resource, 0));";
+            AddParameter(command, "@resource", $"maomi-schema:{_outboxTable}:{_inboxTable}");
+            await command.ExecuteNonQueryAsync(cancellationToken);
+            await CreateTablesAsync(command, cancellationToken);
+            if (owned != null)
+            {
+                await owned.CommitAsync(cancellationToken);
+            }
+        }
+        finally
+        {
+            if (owned != null)
+            {
+                command.Transaction = null;
+            }
+        }
     }
 
     /// <inheritdoc/>
@@ -242,6 +213,35 @@ public sealed class PostgresTransactionDatabaseProvider : IDatabaseProvider, IDa
     }
 
     /// <inheritdoc/>
+    public Task<int> MarkConfirmedAsync(
+        DbCommand command,
+        string lockId,
+        IReadOnlyList<long> messageIds,
+        DateTimeOffset now,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(lockId);
+        if (messageIds.Count == 0)
+        {
+            return Task.FromResult(0);
+        }
+
+        command.Parameters.Clear();
+        command.CommandText =
+            $"""
+            UPDATE {_outboxTable}
+            SET status = @succeeded, lock_id = '', lock_time = NULL, last_error = '', update_time = @now
+            WHERE message_id = ANY(@ids) AND status = @processing AND lock_id = @lock_id;
+            """;
+        AddParameter(command, "@processing", (int)MessageStatus.Processing);
+        AddParameter(command, "@succeeded", (int)MessageStatus.Succeeded);
+        AddParameter(command, "@now", now.UtcDateTime);
+        AddParameter(command, "@lock_id", lockId);
+        AddParameter(command, "@ids", messageIds.ToArray());
+        return command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    /// <inheritdoc/>
     public async Task<bool> MarkOutboxSucceededAsync(
         DbCommand command,
         long messageId,
@@ -312,36 +312,32 @@ public sealed class PostgresTransactionDatabaseProvider : IDatabaseProvider, IDa
         TimeSpan lockTimeout,
         CancellationToken cancellationToken = default)
     {
-        try
-        {
-            command.Parameters.Clear();
-            command.CommandText =
-                $"""
-                INSERT INTO {_inboxTable}
-                (consumer_name,message_id,message_header,exchange,routing_key,status,lock_id,lock_time,last_error,create_time,update_time)
-                VALUES
-                (@consumer_name,@message_id,@message_header,@exchange,@routing_key,@status,@lock_id,@lock_time,@last_error,@create_time,@update_time);
-                """;
+        command.Parameters.Clear();
+        command.CommandText =
+            $"""
+            INSERT INTO {_inboxTable}
+            (consumer_name,message_id,message_header,exchange,routing_key,status,lock_id,lock_time,last_error,create_time,update_time)
+            VALUES
+            (@consumer_name,@message_id,@message_header,@exchange,@routing_key,@status,@lock_id,@lock_time,@last_error,@create_time,@update_time)
+            ON CONFLICT (consumer_name, message_id) DO NOTHING;
+            """;
 
-            AddParameter(command, "@consumer_name", barrier.ConsumerName);
-            AddParameter(command, "@message_id", barrier.MessageId);
-            AddParameter(command, "@message_header", barrier.MessageHeader);
-            AddParameter(command, "@exchange", barrier.Exchange);
-            AddParameter(command, "@routing_key", barrier.RoutingKey);
-            AddParameter(command, "@status", (int)MessageStatus.Processing);
-            AddParameter(command, "@lock_id", barrier.LockId);
-            AddParameter(command, "@lock_time", (barrier.LockTime ?? DateTimeOffset.UtcNow).UtcDateTime);
-            AddParameter(command, "@last_error", barrier.LastError ?? string.Empty);
-            AddParameter(command, "@create_time", barrier.CreateTime.UtcDateTime);
-            AddParameter(command, "@update_time", barrier.UpdateTime.UtcDateTime);
+        AddParameter(command, "@consumer_name", barrier.ConsumerName);
+        AddParameter(command, "@message_id", barrier.MessageId);
+        AddParameter(command, "@message_header", barrier.MessageHeader);
+        AddParameter(command, "@exchange", barrier.Exchange);
+        AddParameter(command, "@routing_key", barrier.RoutingKey);
+        AddParameter(command, "@status", (int)MessageStatus.Processing);
+        AddParameter(command, "@lock_id", barrier.LockId);
+        AddParameter(command, "@lock_time", (barrier.LockTime ?? DateTimeOffset.UtcNow).UtcDateTime);
+        AddParameter(command, "@last_error", barrier.LastError ?? string.Empty);
+        AddParameter(command, "@create_time", barrier.CreateTime.UtcDateTime);
+        AddParameter(command, "@update_time", barrier.UpdateTime.UtcDateTime);
 
-            await command.ExecuteNonQueryAsync(cancellationToken);
-            return InboxBarrierEnterResult.Entered;
-        }
-        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UniqueViolation)
-        {
-            return await TryUpdateInboxBarrierAsync(command, barrier, lockTimeout, cancellationToken);
-        }
+        // Catching a unique violation would leave the caller's PostgreSQL transaction aborted.
+        return await command.ExecuteNonQueryAsync(cancellationToken) == 1
+            ? InboxBarrierEnterResult.Entered
+            : await TryUpdateInboxBarrierAsync(command, barrier, lockTimeout, cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -406,6 +402,24 @@ public sealed class PostgresTransactionDatabaseProvider : IDatabaseProvider, IDa
         AddParameter(command, "@lock_id", lockId);
 
         return await command.ExecuteNonQueryAsync(cancellationToken) > 0;
+    }
+
+    /// <inheritdoc/>
+    public async Task<bool> TryAcquireCleanupLockAsync(DbCommand command, CancellationToken cancellationToken)
+    {
+        command.Parameters.Clear();
+        command.CommandText = "SELECT pg_try_advisory_lock(hashtextextended(@resource, 0));";
+        AddParameter(command, "@resource", $"maomi-cleanup:{_outboxTable}:{_inboxTable}");
+        return Convert.ToBoolean(await command.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture);
+    }
+
+    /// <inheritdoc/>
+    public async Task ReleaseCleanupLockAsync(DbCommand command)
+    {
+        command.Parameters.Clear();
+        command.CommandText = "SELECT pg_advisory_unlock(hashtextextended(@resource, 0));";
+        AddParameter(command, "@resource", $"maomi-cleanup:{_outboxTable}:{_inboxTable}");
+        await command.ExecuteScalarAsync(CancellationToken.None);
     }
 
     /// <inheritdoc/>
@@ -534,6 +548,67 @@ public sealed class PostgresTransactionDatabaseProvider : IDatabaseProvider, IDa
         AddParameter(command, "@succeeded", (int)MessageStatus.Succeeded);
         AddParameter(command, "@take", take);
         return await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    private async Task CreateTablesAsync(DbCommand command, CancellationToken cancellationToken)
+    {
+        await ExecuteAsync(
+            command,
+            $"""
+            CREATE TABLE IF NOT EXISTS {_outboxTable} (
+              message_id bigint NOT NULL,
+              exchange varchar(256) NOT NULL,
+              routing_key varchar(256) NOT NULL,
+              message_header text NOT NULL,
+              message_body text NOT NULL,
+              message_text text NOT NULL,
+              status int NOT NULL,
+              retry_count int NOT NULL,
+              next_retry_time timestamptz NOT NULL,
+              lock_id varchar(128) NOT NULL,
+              lock_time timestamptz NULL,
+              last_error text NOT NULL,
+              create_time timestamptz NOT NULL,
+              update_time timestamptz NOT NULL,
+              PRIMARY KEY (message_id)
+            );
+            """,
+            cancellationToken);
+
+        await ExecuteAsync(
+            command,
+            $"CREATE INDEX IF NOT EXISTS {IndexName("ix_outbox_status_next_retry", _outboxTable, "mq_publisher")} ON {_outboxTable} (status, next_retry_time);",
+            cancellationToken);
+
+        await ExecuteAsync(
+            command,
+            $"CREATE INDEX IF NOT EXISTS {IndexName("ix_outbox_lock_time", _outboxTable, "mq_publisher")} ON {_outboxTable} (lock_time);",
+            cancellationToken);
+
+        await ExecuteAsync(
+            command,
+            $"""
+            CREATE TABLE IF NOT EXISTS {_inboxTable} (
+              consumer_name varchar(200) NOT NULL,
+              message_id bigint NOT NULL,
+              message_header text NOT NULL,
+              exchange varchar(256) NOT NULL,
+              routing_key varchar(256) NOT NULL,
+              status int NOT NULL,
+              lock_id varchar(128) NOT NULL,
+              lock_time timestamptz NULL,
+              last_error text NOT NULL,
+              create_time timestamptz NOT NULL,
+              update_time timestamptz NOT NULL,
+              PRIMARY KEY (consumer_name, message_id)
+            );
+            """,
+            cancellationToken);
+
+        await ExecuteAsync(
+            command,
+            $"CREATE INDEX IF NOT EXISTS {IndexName("ix_inbox_status_lock_time", _inboxTable, "mq_consumer")} ON {_inboxTable} (status, lock_time);",
+            cancellationToken);
     }
 
     private async Task<InboxBarrierEnterResult> TryUpdateInboxBarrierAsync(
@@ -689,6 +764,18 @@ public sealed class PostgresTransactionDatabaseProvider : IDatabaseProvider, IDa
         command.Parameters.Clear();
         command.CommandText = sql;
         await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    // Index names are schema-wide in PostgreSQL. Keep the script names for default tables.
+    private static string IndexName(string name, string quotedTable, string defaultTable)
+    {
+        if (quotedTable == Quote(defaultTable))
+        {
+            return name;
+        }
+
+        var hash = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(quotedTable));
+        return name + "_" + Convert.ToHexString(hash.AsSpan(0, 8));
     }
 
     private static string Quote(string name)

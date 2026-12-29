@@ -38,50 +38,21 @@ public sealed class EfCoreTransactionService : IEfCoreTransactionService
     }
 
     /// <inheritdoc/>
-    public async Task<ITransactionOutboxPublisher> RegisterAutoAsync<TMessage>(
+    public Task<ITransactionOutboxPublisher> RegisterAutoAsync<TMessage>(
         DbContext dbContext,
         TMessage message,
         Action<BasicProperties>? properties = null,
         CancellationToken cancellationToken = default)
         where TMessage : class
     {
-        var scope = await EnsureTransactionAsync(dbContext, cancellationToken);
-        try
-        {
-            var publisher = await _outboxService.RegisterAutoAsync(
-                scope.Connection,
-                scope.Transaction,
-                message,
-                properties,
-                cancellationToken);
-
-            if (scope.OwnsTransaction)
-            {
-                await scope.ContextTransaction!.CommitAsync(cancellationToken);
-            }
-
-            return publisher;
-        }
-        catch
-        {
-            if (scope.OwnsTransaction)
-            {
-                await scope.ContextTransaction!.RollbackAsync(cancellationToken);
-            }
-
-            throw;
-        }
-        finally
-        {
-            if (scope.OwnsTransaction)
-            {
-                await scope.ContextTransaction!.DisposeAsync();
-            }
-        }
+        return InTransactionAsync(
+            dbContext,
+            (connection, transaction, ct) => _outboxService.RegisterAutoAsync(connection, transaction, message, properties, ct),
+            cancellationToken);
     }
 
     /// <inheritdoc/>
-    public async Task<ITransactionOutboxPublisher> RegisterAsync<TMessage>(
+    public Task<ITransactionOutboxPublisher> RegisterAsync<TMessage>(
         DbContext dbContext,
         string exchange,
         string routingKey,
@@ -90,41 +61,10 @@ public sealed class EfCoreTransactionService : IEfCoreTransactionService
         CancellationToken cancellationToken = default)
         where TMessage : class
     {
-        var scope = await EnsureTransactionAsync(dbContext, cancellationToken);
-        try
-        {
-            var publisher = await _outboxService.RegisterAsync(
-                scope.Connection,
-                scope.Transaction,
-                exchange,
-                routingKey,
-                message,
-                properties,
-                cancellationToken);
-
-            if (scope.OwnsTransaction)
-            {
-                await scope.ContextTransaction!.CommitAsync(cancellationToken);
-            }
-
-            return publisher;
-        }
-        catch
-        {
-            if (scope.OwnsTransaction)
-            {
-                await scope.ContextTransaction!.RollbackAsync(cancellationToken);
-            }
-
-            throw;
-        }
-        finally
-        {
-            if (scope.OwnsTransaction)
-            {
-                await scope.ContextTransaction!.DisposeAsync();
-            }
-        }
+        return InTransactionAsync(
+            dbContext,
+            (connection, transaction, ct) => _outboxService.RegisterAsync(connection, transaction, exchange, routingKey, message, properties, ct),
+            cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -173,153 +113,112 @@ public sealed class EfCoreTransactionService : IEfCoreTransactionService
         ArgumentException.ThrowIfNullOrWhiteSpace(consumerName);
         ArgumentNullException.ThrowIfNull(handler);
 
-        var scope = await EnsureTransactionAsync(dbContext, cancellationToken);
-        TransactionBarrierContext? barrier = null;
-        try
-        {
-            barrier = await _barrierService.EnterAsync(
-                scope.Connection,
-                scope.Transaction,
-                consumerName,
-                messageHeader,
-                cancellationToken);
-
-            if (barrier.EnterResult != InboxBarrierEnterResult.Entered)
+        await InTransactionAsync(
+            dbContext,
+            async (connection, transaction, ct) =>
             {
-                if (scope.OwnsTransaction)
+                var barrier = await _barrierService.EnterAsync(connection, transaction, consumerName, messageHeader, ct);
+                if (barrier.EnterResult == InboxBarrierEnterResult.Busy)
                 {
-                    await scope.ContextTransaction!.CommitAsync(cancellationToken);
+                    throw new InvalidOperationException($"Inbox barrier is busy for consumer [{consumerName}] message [{barrier.MessageId}].");
                 }
 
-                return;
-            }
-
-            await handler(dbContext, cancellationToken);
-            if (_options.AutoSaveChanges)
-            {
-                await dbContext.SaveChangesAsync(cancellationToken);
-            }
-
-            var updated = await _barrierService.MarkSucceededAsync(
-                scope.Connection,
-                scope.Transaction,
-                barrier,
-                cancellationToken);
-
-            if (!updated)
-            {
-                throw new InvalidOperationException($"Failed to mark inbox barrier as succeeded for consumer [{consumerName}] message [{barrier.MessageId}].");
-            }
-
-            if (scope.OwnsTransaction)
-            {
-                await scope.ContextTransaction!.CommitAsync(cancellationToken);
-            }
-        }
-        catch (Exception ex)
-        {
-            if (barrier != null && barrier.EnterResult == InboxBarrierEnterResult.Entered)
-            {
-                try
+                if (barrier.EnterResult == InboxBarrierEnterResult.AlreadyCompleted)
                 {
-                    await _barrierService.MarkFailedAsync(
-                        scope.Connection,
-                        scope.Transaction,
-                        barrier,
-                        ex,
-                        cancellationToken);
+                    return false;
                 }
-                catch
+
+                await ExecuteBusinessAsync(dbContext, handler, ct);
+                if (!await _barrierService.MarkSucceededAsync(connection, transaction, barrier, ct))
                 {
+                    throw new InvalidOperationException($"Failed to mark inbox barrier as succeeded for consumer [{consumerName}] message [{barrier.MessageId}].");
                 }
-            }
 
-            if (scope.OwnsTransaction)
-            {
-                await scope.ContextTransaction!.RollbackAsync(cancellationToken);
-            }
-
-            throw;
-        }
-        finally
-        {
-            if (scope.OwnsTransaction)
-            {
-                await scope.ContextTransaction!.DisposeAsync();
-            }
-        }
+                return true;
+            },
+            cancellationToken);
     }
 
-    private async Task<ITransactionOutboxPublisher> ExecuteAndRegisterCoreAsync(
+    private static async Task<TResult> InTransactionAsync<TResult>(
+        DbContext dbContext,
+        Func<DbConnection, DbTransaction, CancellationToken, Task<TResult>> action,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(dbContext);
+        var database = dbContext.Database;
+        var current = database.CurrentTransaction;
+        await using var owned = current == null ? await database.BeginTransactionAsync(cancellationToken) : null;
+        var transaction = (current ?? owned!).GetDbTransaction();
+        var connection = transaction.Connection
+            ?? throw new InvalidOperationException("EF Core transaction does not have an active DbConnection.");
+
+        // Protect earlier work when the caller catches an error and continues the outer transaction.
+        var savepoint = current is { SupportsSavepoints: true } ? "mq_" + Guid.NewGuid().ToString("N")[..24] : null;
+        if (savepoint != null)
+        {
+            await current!.CreateSavepointAsync(savepoint, cancellationToken);
+        }
+
+        TResult result;
+        try
+        {
+            result = await action(connection, transaction, cancellationToken);
+        }
+        catch (Exception ex) when (ex.GetBaseException() is DbException dbError && dbError.SqlState?.StartsWith("40", StringComparison.Ordinal) == true)
+        {
+            // A deadlock victim may already have lost its outer transaction and savepoints.
+            throw;
+        }
+        catch
+        {
+            if (savepoint != null)
+            {
+                await current!.RollbackToSavepointAsync(savepoint, CancellationToken.None);
+                await current.ReleaseSavepointAsync(savepoint, CancellationToken.None);
+            }
+
+            // An owned transaction is rolled back by DisposeAsync, even on cancellation.
+            throw;
+        }
+
+        if (owned != null)
+        {
+            await owned.CommitAsync(cancellationToken);
+        }
+        else if (savepoint != null)
+        {
+            await current!.ReleaseSavepointAsync(savepoint, cancellationToken);
+        }
+
+        return result;
+    }
+
+    private Task<ITransactionOutboxPublisher> ExecuteAndRegisterCoreAsync(
         DbContext dbContext,
         Func<DbContext, CancellationToken, Task> businessAction,
         Func<DbConnection, DbTransaction, CancellationToken, Task<ITransactionOutboxPublisher>> register,
         CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(dbContext);
         ArgumentNullException.ThrowIfNull(businessAction);
-        ArgumentNullException.ThrowIfNull(register);
-
-        var scope = await EnsureTransactionAsync(dbContext, cancellationToken);
-        try
-        {
-            await businessAction(dbContext, cancellationToken);
-            if (_options.AutoSaveChanges)
+        return InTransactionAsync(
+            dbContext,
+            async (connection, transaction, ct) =>
             {
-                await dbContext.SaveChangesAsync(cancellationToken);
-            }
-
-            var publisher = await register(scope.Connection, scope.Transaction, cancellationToken);
-
-            if (scope.OwnsTransaction)
-            {
-                await scope.ContextTransaction!.CommitAsync(cancellationToken);
-            }
-
-            return publisher;
-        }
-        catch
-        {
-            if (scope.OwnsTransaction)
-            {
-                await scope.ContextTransaction!.RollbackAsync(cancellationToken);
-            }
-
-            throw;
-        }
-        finally
-        {
-            if (scope.OwnsTransaction)
-            {
-                await scope.ContextTransaction!.DisposeAsync();
-            }
-        }
+                await ExecuteBusinessAsync(dbContext, businessAction, ct);
+                return await register(connection, transaction, ct);
+            },
+            cancellationToken);
     }
 
-    private static async Task<EfCoreTransactionScope> EnsureTransactionAsync(DbContext dbContext, CancellationToken cancellationToken)
+    private async Task ExecuteBusinessAsync(
+        DbContext dbContext,
+        Func<DbContext, CancellationToken, Task> action,
+        CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(dbContext);
-
-        var db = dbContext.Database;
-        var current = db.CurrentTransaction;
-        if (current != null)
+        await action(dbContext, cancellationToken);
+        if (_options.AutoSaveChanges)
         {
-            var currentTx = current.GetDbTransaction();
-            var currentConn = currentTx.Connection
-                ?? throw new InvalidOperationException("Current EF Core transaction does not have an active DbConnection.");
-            return new EfCoreTransactionScope(currentConn, currentTx, null, false);
+            await dbContext.SaveChangesAsync(cancellationToken);
         }
-
-        var contextTx = await db.BeginTransactionAsync(cancellationToken);
-        var tx = contextTx.GetDbTransaction();
-        var conn = tx.Connection
-            ?? throw new InvalidOperationException("New EF Core transaction does not have an active DbConnection.");
-        return new EfCoreTransactionScope(conn, tx, contextTx, true);
     }
-
-    private sealed record EfCoreTransactionScope(
-        DbConnection Connection,
-        DbTransaction Transaction,
-        IDbContextTransaction? ContextTransaction,
-        bool OwnsTransaction);
 }

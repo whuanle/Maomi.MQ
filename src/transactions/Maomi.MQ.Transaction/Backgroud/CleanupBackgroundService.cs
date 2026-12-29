@@ -22,7 +22,6 @@ public sealed class CleanupBackgroundService : BackgroundService
     private readonly IMQTransactionOptions _transactionOptions;
     private readonly IServiceScopeFactory _serviceScopeFactory;
     private readonly ILogger<CleanupBackgroundService> _logger;
-    private DbConnection? _dbConnection;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="CleanupBackgroundService"/> class.
@@ -38,18 +37,6 @@ public sealed class CleanupBackgroundService : BackgroundService
         _transactionOptions = transactionOptions;
         _serviceScopeFactory = serviceScopeFactory;
         _logger = logger;
-    }
-
-    /// <inheritdoc/>
-    public override async Task StopAsync(CancellationToken cancellationToken)
-    {
-        await base.StopAsync(cancellationToken);
-
-        if (_dbConnection != null)
-        {
-            await _dbConnection.DisposeAsync();
-            _dbConnection = null;
-        }
     }
 
     /// <inheritdoc/>
@@ -71,7 +58,7 @@ public sealed class CleanupBackgroundService : BackgroundService
             {
                 await ProcessOnceAsync(stoppingToken);
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
                 break;
             }
@@ -86,25 +73,53 @@ public sealed class CleanupBackgroundService : BackgroundService
 
     private async Task ProcessOnceAsync(CancellationToken cancellationToken)
     {
-        using var scope = _serviceScopeFactory.CreateScope();
+        await using var scope = _serviceScopeFactory.CreateAsyncScope();
         var serviceProvider = scope.ServiceProvider;
         var databaseProvider = serviceProvider.GetRequiredService<IDatabaseProvider>();
-        var dbConnection = await GetDbConnectionAsync(serviceProvider, cancellationToken);
+        await using var dbConnection = _transactionOptions.Connection(serviceProvider);
+        if (dbConnection.State != ConnectionState.Open)
+        {
+            await dbConnection.OpenAsync(cancellationToken);
+        }
 
         var cleanup = _transactionOptions.Cleanup;
         var batchSize = cleanup.DeleteBatchSize <= 0 ? 500 : cleanup.DeleteBatchSize;
         var keepCompletedDays = cleanup.KeepCompletedDays.GetValueOrDefault();
         var maxCompletedCount = cleanup.MaxCompletedCount.GetValueOrDefault();
 
-        if (keepCompletedDays > 0)
+        if (keepCompletedDays <= 0 && maxCompletedCount <= 0)
         {
-            var cutoffTime = DateTimeOffset.UtcNow.AddDays(-keepCompletedDays);
-            await DeleteByTimeConditionAsync(databaseProvider, dbConnection, cutoffTime, batchSize, cancellationToken);
+            return;
         }
 
-        if (maxCompletedCount > 0)
+        // Counting and deleting span multiple short transactions. Only one node
+        // may spend the excess count, or cleanup can remove live deduplication keys.
+        var cleanupLock = databaseProvider as ITransactionCleanupLock;
+        using var lockCommand = dbConnection.CreateCommand();
+        if (cleanupLock != null && !await cleanupLock.TryAcquireCleanupLockAsync(lockCommand, cancellationToken))
         {
-            await DeleteByCountConditionAsync(databaseProvider, dbConnection, maxCompletedCount, batchSize, cancellationToken);
+            return;
+        }
+
+        try
+        {
+            if (keepCompletedDays > 0)
+            {
+                var cutoffTime = DateTimeOffset.UtcNow.AddDays(-keepCompletedDays);
+                await DeleteByTimeConditionAsync(databaseProvider, dbConnection, cutoffTime, batchSize, cancellationToken);
+            }
+
+            if (maxCompletedCount > 0)
+            {
+                await DeleteByCountConditionAsync(databaseProvider, dbConnection, maxCompletedCount, batchSize, cancellationToken);
+            }
+        }
+        finally
+        {
+            if (cleanupLock != null)
+            {
+                await cleanupLock.ReleaseCleanupLockAsync(lockCommand);
+            }
         }
     }
 
@@ -117,7 +132,7 @@ public sealed class CleanupBackgroundService : BackgroundService
     {
         while (true)
         {
-            using var tx = dbConnection.BeginTransaction(IsolationLevel.ReadCommitted);
+            await using var tx = await dbConnection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
             using var outboxCommand = dbConnection.CreateCommand();
             outboxCommand.Transaction = tx;
             using var inboxCommand = dbConnection.CreateCommand();
@@ -125,7 +140,7 @@ public sealed class CleanupBackgroundService : BackgroundService
 
             var deletedOutbox = await databaseProvider.DeleteSucceededOutboxBeforeAsync(outboxCommand, cutoffTime, batchSize, cancellationToken);
             var deletedInbox = await databaseProvider.DeleteSucceededInboxBeforeAsync(inboxCommand, cutoffTime, batchSize, cancellationToken);
-            tx.Commit();
+            await tx.CommitAsync(cancellationToken);
 
             if (deletedOutbox < batchSize && deletedInbox < batchSize)
             {
@@ -145,16 +160,16 @@ public sealed class CleanupBackgroundService : BackgroundService
         {
             var outboxCompleted = await databaseProvider.CountSucceededOutboxAsync(command, cancellationToken);
             var outboxDelete = outboxCompleted > maxCompletedCount
-                ? outboxCompleted / 2
+                ? outboxCompleted - maxCompletedCount
                 : 0;
             while (outboxDelete > 0)
             {
                 var take = (int)Math.Min(batchSize, outboxDelete);
-                using var tx = dbConnection.BeginTransaction(IsolationLevel.ReadCommitted);
+                await using var tx = await dbConnection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
                 using var deleteCommand = dbConnection.CreateCommand();
                 deleteCommand.Transaction = tx;
                 var deleted = await databaseProvider.DeleteOldestSucceededOutboxAsync(deleteCommand, take, cancellationToken);
-                tx.Commit();
+                await tx.CommitAsync(cancellationToken);
 
                 if (deleted <= 0)
                 {
@@ -169,16 +184,16 @@ public sealed class CleanupBackgroundService : BackgroundService
         {
             var inboxCompleted = await databaseProvider.CountSucceededInboxAsync(command, cancellationToken);
             var inboxDelete = inboxCompleted > maxCompletedCount
-                ? inboxCompleted / 2
+                ? inboxCompleted - maxCompletedCount
                 : 0;
             while (inboxDelete > 0)
             {
                 var take = (int)Math.Min(batchSize, inboxDelete);
-                using var tx = dbConnection.BeginTransaction(IsolationLevel.ReadCommitted);
+                await using var tx = await dbConnection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
                 using var deleteCommand = dbConnection.CreateCommand();
                 deleteCommand.Transaction = tx;
                 var deleted = await databaseProvider.DeleteOldestSucceededInboxAsync(deleteCommand, take, cancellationToken);
-                tx.Commit();
+                await tx.CommitAsync(cancellationToken);
 
                 if (deleted <= 0)
                 {
@@ -188,20 +203,5 @@ public sealed class CleanupBackgroundService : BackgroundService
                 inboxDelete -= deleted;
             }
         }
-    }
-
-    private async Task<DbConnection> GetDbConnectionAsync(IServiceProvider serviceProvider, CancellationToken cancellationToken)
-    {
-        if (_dbConnection == null)
-        {
-            _dbConnection = _transactionOptions.Connection(serviceProvider);
-        }
-
-        if (_dbConnection.State != ConnectionState.Open)
-        {
-            await _dbConnection.OpenAsync(cancellationToken);
-        }
-
-        return _dbConnection;
     }
 }

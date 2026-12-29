@@ -7,8 +7,6 @@
 using Maomi.MQ.Transaction.Database;
 using Maomi.MQ.Transaction.Models;
 using Microsoft.Extensions.Logging;
-using System.Data;
-using System.Transactions;
 
 namespace Maomi.MQ.Transaction.Default;
 
@@ -54,86 +52,19 @@ public class DbTransactionConsumer<TMessage> : IConsumer<TMessage>
     /// <inheritdoc/>
     public async Task ExecuteAsync(MessageHeader messageHeader, TMessage message)
     {
-        using var dbConnection = _transactionOptions.Connection(_serviceProvider);
-        if (dbConnection.State != ConnectionState.Open)
-        {
-            await dbConnection.OpenAsync();
-        }
-
-        var now = DateTimeOffset.UtcNow;
-        var lockId = _transactionOptions.NodeId;
-        var messageId = MessageIdConverter.ParseRequired(messageHeader.Id, "MessageHeader.Id");
-        var barrier = new InboxBarrierEntity
-        {
-            ConsumerName = _consumerName,
-            MessageId = messageId,
-            MessageHeader = TransactionMessageStorageSerializer.SerializeHeader(messageHeader, _transactionOptions.JsonSerializerOptions),
-            Exchange = messageHeader.Exchange ?? string.Empty,
-            RoutingKey = messageHeader.RoutingKey ?? string.Empty,
-            Status = (int)MessageStatus.Pending,
-            LockId = lockId,
-            LockTime = now,
-            CreateTime = now,
-            UpdateTime = now
-        };
-
-        using var scope = new TransactionScope(
-            TransactionScopeOption.Required,
-            new TransactionOptions
-            {
-                IsolationLevel = System.Transactions.IsolationLevel.ReadCommitted
-            },
-            TransactionScopeAsyncFlowOption.Enabled);
-
-        using var command = dbConnection.CreateCommand();
-        var enterResult = await _databaseProvider.TryEnterInboxBarrierAsync(
-            command,
-            barrier,
-            _transactionOptions.Consumer.ProcessingTimeout);
-
-        if (enterResult == InboxBarrierEnterResult.AlreadyCompleted)
-        {
-            scope.Complete();
-            return;
-        }
-
-        if (enterResult == InboxBarrierEnterResult.Busy)
-        {
-            throw new InvalidOperationException($"Inbox barrier is busy for consumer [{_consumerName}] message [{messageHeader.Id}].");
-        }
-
         try
         {
-            await _innerConsumer.ExecuteAsync(messageHeader, message);
-
-            using var updateCommand = dbConnection.CreateCommand();
-            var updated = await _databaseProvider.MarkInboxBarrierSucceededAsync(
-                updateCommand,
+            await AmbientInbox.ExecuteAsync(
+                _serviceProvider,
+                _transactionOptions,
+                _databaseProvider,
                 _consumerName,
-                messageId,
-                lockId,
-                DateTimeOffset.UtcNow);
-
-            if (!updated)
-            {
-                throw new InvalidOperationException($"Failed to mark inbox barrier as succeeded for consumer [{_consumerName}] message [{messageHeader.Id}].");
-            }
-
-            scope.Complete();
+                messageHeader,
+                () => _innerConsumer.ExecuteAsync(messageHeader, message));
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to process transaction consumer message {MessageId}, queue {Queue}.", messageHeader.Id, _consumerName);
-
-            using var failCommand = dbConnection.CreateCommand();
-            await _databaseProvider.MarkInboxBarrierFailedAsync(
-                failCommand,
-                _consumerName,
-                messageId,
-                lockId,
-                DateTimeOffset.UtcNow,
-                Truncate(ex.ToString(), _transactionOptions.Consumer.MaxErrorLength));
-
             throw;
         }
     }
@@ -149,20 +80,4 @@ public class DbTransactionConsumer<TMessage> : IConsumer<TMessage>
     {
         return _innerConsumer.FallbackAsync(messageHeader, message, ex);
     }
-
-    private static string Truncate(string value, int maxLength)
-    {
-        if (string.IsNullOrEmpty(value))
-        {
-            return string.Empty;
-        }
-
-        if (maxLength <= 0 || value.Length <= maxLength)
-        {
-            return value;
-        }
-
-        return value[..maxLength];
-    }
 }
-
