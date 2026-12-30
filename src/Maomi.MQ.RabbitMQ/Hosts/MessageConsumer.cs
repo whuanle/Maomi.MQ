@@ -12,7 +12,6 @@ using Maomi.MQ.Default;
 using Maomi.MQ.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
-using Polly;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
 using System.Diagnostics;
@@ -59,12 +58,20 @@ public class MessageConsumer<TMessage>
 
         _consumerOptions = consumerOptions;
         _consumerInstance = consumerInstance;
-        _logger = serviceProvider.GetRequiredService<ILoggerFactory>().CreateLogger<MessageConsumer<TMessage>>();
+        _logger = serviceProvider.GetService<ILogger<MessageConsumer<TMessage>>>()
+            ?? serviceProvider.GetRequiredService<ILoggerFactory>().CreateLogger<MessageConsumer<TMessage>>();
 
         _serializers = SerializerMaps.GetValue(_mqOptions, static options =>
-            options.MessageSerializers
-                .GroupBy(x => x.ContentType)
-                .ToDictionary(x => x.Key, x => x.First(), StringComparer.OrdinalIgnoreCase));
+        {
+            var serializers = new Dictionary<string, IMessageSerializer>(options.MessageSerializers.Count, StringComparer.OrdinalIgnoreCase);
+            foreach (var serializer in options.MessageSerializers)
+            {
+                // The first registration wins, including when only the casing differs.
+                serializers.TryAdd(serializer.ContentType, serializer);
+            }
+
+            return serializers;
+        });
     }
 
     public virtual async Task ConsumerAsync(IChannel channel, BasicDeliverEventArgs eventArgs)
@@ -72,107 +79,107 @@ public class MessageConsumer<TMessage>
         MessageHeader messageHeader = eventArgs.GetMessageHeader();
         using Activity? activity = _consumerDiagnostics.StartConsume(messageHeader, eventArgs, _consumerOptions);
 
-        IConsumer<TMessage> consumer = default!;
         try
         {
-            consumer = (_consumerInstance(_serviceProvider) as IConsumer<TMessage>)!;
+            IConsumer<TMessage> consumer = default!;
+            try
+            {
+                consumer = (_consumerInstance(_serviceProvider) as IConsumer<TMessage>)!;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "An exception occurred when obtaining the consumer instance {0}.", $"IConsumer<{typeof(TMessage).Name}>");
+            }
+
+            if (consumer == null)
+            {
+                var breakdown = _serviceProvider.GetRequiredService<IBreakdown>();
+                await breakdown.NotFoundConsumerAsync(_consumerOptions.Queue, typeof(TMessage), typeof(IConsumer<TMessage>));
+
+                throw new ArgumentNullException(nameof(consumer), "The consumer instance cannot be null.");
+            }
+
+            ConsumerState fallbackState = ConsumerState.Ack;
+            TMessage? eventBody = null;
+
+            try
+            {
+                if (!_serializers.TryGetValue(messageHeader.ContentType ?? string.Empty, out var messageSerializer))
+                {
+                    throw new InvalidOperationException($"No suitable message serializer was found for content type '{messageHeader.ContentType}'.");
+                }
+
+                eventBody = messageSerializer.Deserialize<TMessage>(eventArgs.Body.Span)!;
+                if (eventBody == null)
+                {
+                    ArgumentNullException.ThrowIfNull(eventBody, "The message body cannot be null.");
+                }
+            }
+            catch (Exception ex)
+            {
+                _consumerDiagnostics.ExceptionConsume(messageHeader, ex, activity);
+                fallbackState = await FallbackAsync(eventArgs, consumer, messageHeader, eventBody, ex);
+                goto Fallback;
+            }
+
+            // Policy creation failures must propagate without acknowledging the delivery.
+            var customRetryPolicy = await _policyFactory.CreatePolicy(_consumerOptions.Queue, messageHeader.Id);
+            ArgumentNullException.ThrowIfNull(customRetryPolicy, "innerPolicy");
+
+            int retryCount = 0;
+            try
+            {
+                fallbackState = await customRetryPolicy.ExecuteAsync(() =>
+                    ExecuteAndRetryAsync(eventArgs, consumer, messageHeader, eventBody, ++retryCount));
+            }
+            catch (Exception)
+            {
+                // Keep the existing contract: only deserialization failures pass an exception to fallback.
+                fallbackState = await FallbackAsync(eventArgs, consumer, messageHeader, eventBody, null);
+            }
+
+        /*
+         * ACK or NACK based on the result.
+         * 根据结果进行 ACK 或 NACK.
+         */
+
+        Fallback:
+
+            // The execution completed normally, or the FallbackAsync function was executed to compensate for the last retry.
+            // 正常执行完成，或执行了 FallbackAsync 函数补偿最后一次重试.
+            if (fallbackState == ConsumerState.Ack)
+            {
+                await channel.BasicAckAsync(deliveryTag: eventArgs.DeliveryTag, multiple: false);
+            }
+
+            // Whether to put it back to the queue when the last retry fails.
+            // 最后一次重试失败时，是否放回队列.
+            else if (fallbackState == ConsumerState.Nack)
+            {
+                await channel.BasicNackAsync(deliveryTag: eventArgs.DeliveryTag, multiple: false, requeue: _consumerOptions.RetryFaildRequeue);
+            }
+            else if (fallbackState == ConsumerState.NackAndRequeue)
+            {
+                await channel.BasicNackAsync(deliveryTag: eventArgs.DeliveryTag, multiple: false, requeue: true);
+            }
+            else if (fallbackState == ConsumerState.NackAndNoRequeue)
+            {
+                await channel.BasicNackAsync(deliveryTag: eventArgs.DeliveryTag, multiple: false, requeue: false);
+            }
+            else
+            {
+                await channel.BasicNackAsync(deliveryTag: eventArgs.DeliveryTag, multiple: false, requeue: _consumerOptions.RetryFaildRequeue);
+            }
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "An exception occurred when obtaining the consumer instance {0}.", $"IConsumer<{typeof(TMessage).Name}>");
-        }
-
-        if (consumer == null)
-        {
-            var breakdown = _serviceProvider.GetRequiredService<IBreakdown>();
-            await breakdown.NotFoundConsumerAsync(_consumerOptions.Queue, typeof(TMessage), typeof(IConsumer<TMessage>));
-
-            var ex = new ArgumentNullException(nameof(consumer), "The consumer instance cannot be null.");
             _consumerDiagnostics.ExceptionConsume(messageHeader, ex, activity);
-            throw ex;
+            throw;
         }
-
-        ConsumerState fallbackState = ConsumerState.Ack;
-        TMessage? eventBody = null;
-
-        try
+        finally
         {
-            if (!_serializers.TryGetValue(messageHeader.ContentType ?? string.Empty, out var messageSerializer))
-            {
-                throw new InvalidOperationException($"No suitable message serializer was found for content type '{messageHeader.ContentType}'.");
-            }
-
-            eventBody = messageSerializer.Deserialize<TMessage>(eventArgs.Body.Span)!;
-            if (eventBody == null)
-            {
-                ArgumentNullException.ThrowIfNull(eventBody, "The message body cannot be null.");
-            }
+            _consumerDiagnostics.StopConsume(messageHeader, activity);
         }
-        catch (Exception ex)
-        {
-            _consumerDiagnostics.ExceptionConsume(messageHeader, ex, activity);
-            fallbackState = await FallbackAsync(eventArgs, consumer, messageHeader, eventBody, ex);
-            goto Fallback;
-        }
-
-        // Executed on the last retry.
-        // 最后一次重试失败时执行.
-        var fallbackPolicy = Policy<ConsumerState>
-            .Handle<Exception>()
-            .FallbackAsync(async (c) =>
-            {
-                return await FallbackAsync(eventArgs, consumer, messageHeader, eventBody, null, c);
-            });
-
-        int retryCount = 0;
-
-        // Custom retry policy.
-        // 自定义重试策略.
-        var customRetryPolicy = await _policyFactory.CreatePolicy(_consumerOptions.Queue, messageHeader.Id);
-        var policyWrap = fallbackPolicy.WrapAsync(customRetryPolicy);
-
-        // 执行消费和重试.
-        fallbackState = await policyWrap.ExecuteAsync(async () =>
-        {
-            retryCount++;
-            var executeState = await ExecuteAndRetryAsync(eventArgs, consumer, messageHeader, eventBody, retryCount);
-            return executeState;
-        });
-
-    /*
-     * ACK or NACK based on the result.
-     * 根据结果进行 ACK 或 NACK.
-     */
-
-    Fallback:
-
-        // The execution completed normally, or the FallbackAsync function was executed to compensate for the last retry.
-        // 正常执行完成，或执行了 FallbackAsync 函数补偿最后一次重试.
-        if (fallbackState == ConsumerState.Ack)
-        {
-            await channel.BasicAckAsync(deliveryTag: eventArgs.DeliveryTag, multiple: false);
-        }
-
-        // Whether to put it back to the queue when the last retry fails.
-        // 最后一次重试失败时，是否放回队列.
-        else if (fallbackState == ConsumerState.Nack)
-        {
-            await channel.BasicNackAsync(deliveryTag: eventArgs.DeliveryTag, multiple: false, requeue: _consumerOptions.RetryFaildRequeue);
-        }
-        else if (fallbackState == ConsumerState.NackAndRequeue)
-        {
-            await channel.BasicNackAsync(deliveryTag: eventArgs.DeliveryTag, multiple: false, requeue: true);
-        }
-        else if (fallbackState == ConsumerState.NackAndNoRequeue)
-        {
-            await channel.BasicNackAsync(deliveryTag: eventArgs.DeliveryTag, multiple: false, requeue: false);
-        }
-        else
-        {
-            await channel.BasicNackAsync(deliveryTag: eventArgs.DeliveryTag, multiple: false, requeue: _consumerOptions.RetryFaildRequeue);
-        }
-
-        _consumerDiagnostics.StopConsume(messageHeader, activity);
     }
 
     protected virtual async Task<ConsumerState> ExecuteAndRetryAsync(BasicDeliverEventArgs eventArgs, IConsumer<TMessage> consumer, MessageHeader messageHeader, TMessage eventBody, int retryCount)
@@ -223,13 +230,13 @@ public class MessageConsumer<TMessage>
 
     protected virtual async Task<ConsumerState> FallbackAsync(BasicDeliverEventArgs eventArgs, IConsumer<TMessage> consumer, MessageHeader messageHeader, TMessage? eventBody, Exception? ex, CancellationToken cancellationToken = default)
     {
-        var fallbackActivity = _consumerDiagnostics.StartFallback(messageHeader);
-        ConsumerState fallbackState = ConsumerState.Ack;
+        using Activity? fallbackActivity = _consumerDiagnostics.StartFallback(messageHeader);
+        ConsumerState fallbackState = ConsumerState.Exception;
 
         try
         {
-            var fallbackResult = await consumer.FallbackAsync(messageHeader, eventBody, ex);
-            return fallbackResult;
+            fallbackState = await consumer.FallbackAsync(messageHeader, eventBody, ex);
+            return fallbackState;
         }
         catch (Exception fallbackEx)
         {

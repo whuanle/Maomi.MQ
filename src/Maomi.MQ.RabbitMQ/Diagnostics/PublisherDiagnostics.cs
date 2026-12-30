@@ -26,8 +26,6 @@ public sealed class PublisherDiagnostics : IPublisherDiagnostics
     private readonly Counter<int> _messageFailCount;
     private readonly Histogram<long> _messageSize;
 
-    private readonly bool _hasListeners;
-
     /// <summary>
     /// Initializes a new instance of the <see cref="PublisherDiagnostics"/> class.
     /// </summary>
@@ -60,8 +58,6 @@ public sealed class PublisherDiagnostics : IPublisherDiagnostics
             unit: "Byte",
             description: "The size of the received message",
             tags);
-
-        _hasListeners = Activity.Current != null || ActivitySource.HasListeners() || Listener.IsEnabled();
     }
 
     /// <inheritdoc />
@@ -69,29 +65,34 @@ public sealed class PublisherDiagnostics : IPublisherDiagnostics
     {
         var activity = ActivitySource.StartActivity(DiagnosticName.ActivitySource.Publisher, ActivityKind.Producer);
 
-        if (!_hasListeners || activity == null)
+        if (activity != null)
         {
-            return activity;
+            activity.SetTag("messaging.system", MessagingSystem);
+            activity.SetTag("messaging.destination", exchange);
+            activity.SetTag("messaging.destination_kind", "exchange");
+            activity.SetTag("messaging.rabbitmq.routing_key", routingKey);
+            activity.SetTag("messaging.operation", "publish");
+            activity.SetTag("messaging.message_id", messageHeader.Id);
+            activity.SetTag("messaging.message_content_type", messageHeader.ContentType);
+            activity.SetTag("messaging.message_type", messageHeader.Type);
+            activity.SetTag("messaging.app_id", messageHeader.AppId);
         }
 
-        activity.SetTag("messaging.system", MessagingSystem);
-        activity.SetTag("messaging.destination", exchange);
-        activity.SetTag("messaging.destination_kind", "exchange");
-        activity.SetTag("messaging.rabbitmq.routing_key", routingKey);
-        activity.SetTag("messaging.operation", "publish");
-        activity.SetTag("messaging.message_id", messageHeader.Id);
-        activity.SetTag("messaging.message_content_type", messageHeader.ContentType);
-        activity.SetTag("messaging.message_type", messageHeader.Type);
-        activity.SetTag("messaging.app_id", messageHeader.AppId);
+        // Count publish attempts independently of trace sampling.
+        if (_messageCount.Enabled)
+        {
+            TagList tags = default;
+            tags.Add(nameof(MessageHeader.AppId), messageHeader.AppId);
+            tags.Add("Exchange", exchange);
+            tags.Add("RoutingKey", routingKey);
+            tags.Add("ContentType", messageHeader.ContentType);
+            _messageCount.Add(1, tags);
+        }
 
-        TagList tagList = default;
-        tagList.Add(nameof(MessageHeader.AppId), messageHeader.AppId);
-        tagList.Add("Exchange", exchange);
-        tagList.Add("RoutingKey", routingKey);
-        tagList.Add("ContentType", messageHeader.ContentType);
-        _messageCount.Add(1, tagList);
-
-        Listener.Write(DiagnosticName.Event.PublisherStart, messageHeader);
+        if (activity != null && Listener.IsEnabled())
+        {
+            Listener.Write(DiagnosticName.Event.PublisherStart, messageHeader);
+        }
 
         return activity;
     }
@@ -99,29 +100,45 @@ public sealed class PublisherDiagnostics : IPublisherDiagnostics
     /// <inheritdoc />
     public void Stop(in MessageHeader messageHeader, string exchange, string routingKey, Activity? activity)
     {
-        if (!_hasListeners || activity == null)
+        if (activity == null)
         {
             return;
         }
 
-        activity.SetStatus(ActivityStatusCode.Ok);
+        if (activity.Status != ActivityStatusCode.Error)
+        {
+            activity.SetStatus(ActivityStatusCode.Ok);
+        }
+
         activity.Stop();
 
-        Listener.Write(DiagnosticName.Event.PublisherStop, messageHeader);
+        if (Listener.IsEnabled())
+        {
+            Listener.Write(DiagnosticName.Event.PublisherStop, messageHeader);
+        }
     }
 
     /// <inheritdoc />
     public void Exception(in MessageHeader messageHeader, string exchange, string routingKey, Exception exception, Activity? activity)
     {
+        var countFailures = _messageFailCount.Enabled;
+        if (!countFailures && activity == null)
+        {
+            return;
+        }
+
         TagList tagList = default;
         tagList.Add(nameof(MessageHeader.AppId), messageHeader.AppId);
         tagList.Add("Exchange", exchange);
         tagList.Add("RoutingKey", routingKey);
         tagList.Add("ContentType", messageHeader.ContentType);
 
-        _messageFailCount.Add(1, tagList);
+        if (countFailures)
+        {
+            _messageFailCount.Add(1, tagList);
+        }
 
-        if (!_hasListeners || activity == null)
+        if (activity == null)
         {
             return;
         }
@@ -139,19 +156,16 @@ public sealed class PublisherDiagnostics : IPublisherDiagnostics
     /// <inheritdoc />
     public void RecordMessageSize(in MessageHeader messageHeader, string exchange, string routingKey, long size, Activity? activity)
     {
-        TagList tagList = default;
-        tagList.Add(nameof(MessageHeader.AppId), messageHeader.AppId);
-        tagList.Add("Exchange", exchange);
-        tagList.Add("RoutingKey", routingKey);
-        tagList.Add("ContentType", messageHeader.ContentType);
-
-        _messageSize.Record(size, tagList);
-
-        if (!_hasListeners || activity == null)
+        if (_messageSize.Enabled)
         {
-            return;
+            TagList tags = default;
+            tags.Add(nameof(MessageHeader.AppId), messageHeader.AppId);
+            tags.Add("Exchange", exchange);
+            tags.Add("RoutingKey", routingKey);
+            tags.Add("ContentType", messageHeader.ContentType);
+            _messageSize.Record(size, tags);
         }
 
-        activity.SetTag("messaging.message_payload_size_bytes", size);
+        activity?.SetTag("messaging.message_payload_size_bytes", size);
     }
 }

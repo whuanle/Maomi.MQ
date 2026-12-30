@@ -36,7 +36,6 @@ public partial class DefaultMessagePublisher : IMessagePublisher, IChannelMessag
     protected readonly Lazy<IRoutingProvider> _routingProvider;
 
     private readonly ConcurrentDictionary<Type, IRouterKeyOptions> _queueNameOptionsCache;
-    private readonly ConcurrentDictionary<Type, IMessageSerializer> _messageSerializerCache;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="DefaultMessagePublisher"/> class.
@@ -64,8 +63,9 @@ public partial class DefaultMessagePublisher : IMessagePublisher, IChannelMessag
         _publisherDiagnostics = serviceProvider.GetRequiredService<IPublisherDiagnostics>();
 
         _routingProvider = new Lazy<IRoutingProvider>(() => _serviceProvider.GetRequiredService<IRoutingProvider>());
-        _queueNameOptionsCache = new ConcurrentDictionary<Type, IRouterKeyOptions>();
-        _messageSerializerCache = new ConcurrentDictionary<Type, IMessageSerializer>();
+
+        // The scoped routing cache only needs a write lock on the first use of each message type.
+        _queueNameOptionsCache = new ConcurrentDictionary<Type, IRouterKeyOptions>(concurrencyLevel: 1, capacity: 17);
     }
 
     /// <summary>
@@ -83,7 +83,6 @@ public partial class DefaultMessagePublisher : IMessagePublisher, IChannelMessag
         _logger = publisher._logger;
         _publisherDiagnostics = publisher._publisherDiagnostics;
         _queueNameOptionsCache = publisher._queueNameOptionsCache;
-        _messageSerializerCache = publisher._messageSerializerCache;
     }
 
     /// <inheritdoc />
@@ -167,7 +166,8 @@ public partial class DefaultMessagePublisher : IMessagePublisher, IChannelMessag
             ? _idGen.NextId().ToString(CultureInfo.InvariantCulture)
             : properties.MessageId;
 
-        MessageHeader messageHeader = new MessageHeader
+        // All fields are supplied here, including the publisher's own message ID.
+        var messageHeader = default(MessageHeader) with
         {
             Id = messageId,
             Timestamp = DateTimeOffset.Now,
@@ -231,18 +231,8 @@ public partial class DefaultMessagePublisher : IMessagePublisher, IChannelMessag
             properties.MessageId = resolvedId;
         }
 
-        var diagnosticsHeader = string.IsNullOrWhiteSpace(messageHeader.Id) || messageHeader.Id != resolvedId
-            ? new MessageHeader
-            {
-                Id = resolvedId ?? string.Empty,
-                Timestamp = messageHeader.Timestamp,
-                AppId = messageHeader.AppId,
-                ContentType = messageHeader.ContentType,
-                Type = messageHeader.Type,
-                Exchange = messageHeader.Exchange,
-                RoutingKey = messageHeader.RoutingKey,
-                Properties = messageHeader.Properties
-            }
+        var diagnosticsHeader = string.IsNullOrWhiteSpace(messageHeader.Id)
+            ? messageHeader with { Id = resolvedId ?? string.Empty }
             : messageHeader;
 
         properties.Headers = properties.Headers ?? new Dictionary<string, object?>();
@@ -313,41 +303,43 @@ public partial class DefaultMessagePublisher : IMessagePublisher, IChannelMessag
 
     private IMessageSerializer ResolveMessageSerializer<TMessage>(TMessage message)
     {
-        var messageType = message?.GetType() ?? typeof(TMessage);
-        if (_messageSerializerCache.TryGetValue(messageType, out var messageSerializer))
+        // A serializer can match on message values. Check in registration order on every publish.
+        if (_mqOptions.MessageSerializers is IReadOnlyList<IMessageSerializer> serializers)
         {
-            return messageSerializer;
-        }
-
-        foreach (var item in _mqOptions.MessageSerializers)
-        {
-            if (item.SerializerVerify(message))
+            for (var i = 0; i < serializers.Count; i++)
             {
-                _messageSerializerCache.TryAdd(messageType, item);
-                return item;
+                var serializer = serializers[i];
+                if (serializer.SerializerVerify(message))
+                {
+                    return serializer;
+                }
+            }
+        }
+        else
+        {
+            foreach (var serializer in _mqOptions.MessageSerializers)
+            {
+                if (serializer.SerializerVerify(message))
+                {
+                    return serializer;
+                }
             }
         }
 
+        var messageType = message?.GetType() ?? typeof(TMessage);
         throw new InvalidOperationException($"No suitable message serializer found for message type [{messageType.FullName}].");
     }
 
     private IMessageSerializer ResolveMessageSerializer<TMessage>()
     {
-        var messageType = typeof(TMessage);
-        if (_messageSerializerCache.TryGetValue(messageType, out var messageSerializer))
-        {
-            return messageSerializer;
-        }
-
         foreach (var item in _mqOptions.MessageSerializers)
         {
             if (item.SerializerVerify<TMessage>())
             {
-                _messageSerializerCache.TryAdd(messageType, item);
                 return item;
             }
         }
 
-        throw new InvalidOperationException($"No suitable message serializer found for message type [{messageType.FullName}].");
+        throw new InvalidOperationException($"No suitable message serializer found for message type [{typeof(TMessage).FullName}].");
     }
 }

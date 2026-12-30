@@ -9,6 +9,7 @@
 #pragma warning disable SA1600
 
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using RabbitMQ.Client;
 
 namespace Maomi.MQ;
@@ -38,13 +39,37 @@ public class SingleChannelPublisher : DefaultMessagePublisher, IMessagePublisher
 
         _createChannelOptions = createChannelOptions;
 
-        _channel = new Lazy<IChannel>(() =>
+        // GetChannel serializes initialization. A later explicit publish can retry a failed
+        // factory, but a transaction must never silently switch to a new channel.
+        var mode = this is ITransactionPublisher
+            ? LazyThreadSafetyMode.ExecutionAndPublication
+            : LazyThreadSafetyMode.PublicationOnly;
+        _channel = new Lazy<IChannel>(CreateChannel, mode);
+
+        IChannel CreateChannel()
         {
             var channel = _connectionObject.Connection.CreateChannelAsync(_createChannelOptions).Result;
-            var breakdown = _serviceProvider.GetRequiredService<IBreakdown>();
-            channel.BasicReturnAsync += breakdown.BasicReturnAsync;
-            return channel;
-        });
+            try
+            {
+                var breakdown = _serviceProvider.GetRequiredService<IBreakdown>();
+                channel.BasicReturnAsync += breakdown.BasicReturnAsync;
+                return channel;
+            }
+            catch
+            {
+                // Lazy cannot expose the channel to Dispose when its factory fails.
+                try
+                {
+                    channel.Dispose();
+                }
+                catch (Exception cleanupError)
+                {
+                    _logger.LogWarning(cleanupError, "Failed to dispose channel after publisher initialization failed.");
+                }
+
+                throw;
+            }
+        }
     }
 
     public override Task CustomPublishAsync<TMessage>(string exchange, string routingKey, TMessage message, BasicProperties? properties = null, CancellationToken cancellationToken = default)
@@ -57,7 +82,7 @@ public class SingleChannelPublisher : DefaultMessagePublisher, IMessagePublisher
             };
         }
 
-        return PublishChannelAsync(_channel.Value, exchange, routingKey, message, properties, cancellationToken);
+        return PublishChannelAsync(GetChannel(), exchange, routingKey, message, properties, cancellationToken);
     }
 
     /// <inheritdoc />
@@ -67,17 +92,38 @@ public class SingleChannelPublisher : DefaultMessagePublisher, IMessagePublisher
         GC.SuppressFinalize(this);
     }
 
+    internal IChannel GetChannel()
+    {
+        if (_channel.IsValueCreated)
+        {
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref disposedValue), this);
+            return _channel.Value;
+        }
+
+        // Only first use needs to synchronize with disposal.
+        lock (_channel)
+        {
+            ObjectDisposedException.ThrowIf(disposedValue, this);
+            return _channel.Value;
+        }
+    }
+
     /// <inheritdoc cref="IDisposable.Dispose"/>
     protected virtual void Dispose(bool disposing)
     {
-        if (!disposedValue)
+        lock (_channel)
         {
-            if (disposing)
+            if (disposedValue)
             {
-                _channel.Value.Dispose();
+                return;
             }
 
-            disposedValue = true;
+            Volatile.Write(ref disposedValue, true);
+        }
+
+        if (disposing && _channel.IsValueCreated)
+        {
+            _channel.Value.Dispose();
         }
     }
 }

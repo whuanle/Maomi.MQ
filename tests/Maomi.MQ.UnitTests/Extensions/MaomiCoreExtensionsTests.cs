@@ -7,6 +7,15 @@ namespace Maomi.MQ.UnitTests.Extensions;
 public class MaomiCoreExtensionsTests
 {
     [Fact]
+    public void AddMaomiMQCore_ShouldRejectWorkerOutsideSixBitRange()
+    {
+        var services = new ServiceCollection();
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => services.AddMaomiMQCore(64));
+        Assert.Empty(services);
+    }
+
+    [Fact]
     public void AddMaomiMQCore_WithWorkId_ShouldRegisterCoreServices()
     {
         var services = new ServiceCollection();

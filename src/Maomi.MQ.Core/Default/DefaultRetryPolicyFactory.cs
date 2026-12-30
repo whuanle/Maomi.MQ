@@ -9,8 +9,8 @@
 #pragma warning disable SA1600
 
 using Microsoft.Extensions.Logging;
-using Polly;
-using Polly.Retry;
+using Paramore.Fences;
+using Paramore.Fences.Retry;
 using System.Collections.Concurrent;
 
 namespace Maomi.MQ.Default;
@@ -26,7 +26,11 @@ public class DefaultRetryPolicyFactory : IRetryPolicyFactory
 
     protected readonly ILogger<DefaultRetryPolicyFactory> _logger;
 
-    private readonly ConcurrentDictionary<string, AsyncRetryPolicy> _retryPolicies = new(StringComparer.Ordinal);
+    private static readonly Action<ILogger, string, int, TimeSpan, Exception?> LogRetry =
+        LoggerMessage.Define<string, int, TimeSpan>(
+            LogLevel.Warning, default, "Retry execution event,queue [{Queue}],retry count [{RetryCount}],timespan [{TimeSpan}]");
+
+    private readonly ConcurrentDictionary<string, Task<AsyncRetryPolicy>> _retryPolicies = new(StringComparer.Ordinal);
 
     /// <summary>
     /// Initializes a new instance of the <see cref="DefaultRetryPolicyFactory"/> class.
@@ -46,7 +50,10 @@ public class DefaultRetryPolicyFactory : IRetryPolicyFactory
         _ = id;
         var queueName = queue ?? string.Empty;
 
-        return Task.FromResult(_retryPolicies.GetOrAdd(queueName, CreateRetryPolicy));
+        return _retryPolicies.GetOrAdd(
+            queueName,
+            static (name, factory) => Task.FromResult(factory.CreateRetryPolicy(name)),
+            this);
     }
 
     /// <summary>
@@ -60,9 +67,18 @@ public class DefaultRetryPolicyFactory : IRetryPolicyFactory
     /// <returns><see cref="Task"/>.</returns>
     public virtual Task FaildAsync(string queue, Exception ex, TimeSpan timeSpan, int retryCount, Context context)
     {
-        _logger.LogWarning("Retry execution event,queue [{Queue}],retry count [{RetryCount}],timespan [{TimeSpan}]", queue, retryCount, timeSpan);
+        LogRetry(_logger, queue, retryCount, timeSpan, null);
 
         return Task.CompletedTask;
+    }
+
+    internal void ReleaseQueue(string queue)
+    {
+        // Existing executions retain their policy. Custom factories own their own lifetime.
+        if (GetType() == typeof(DefaultRetryPolicyFactory))
+        {
+            _retryPolicies.TryRemove(queue, out _);
+        }
     }
 
     protected virtual AsyncRetryPolicy CreateRetryPolicy(string queue)

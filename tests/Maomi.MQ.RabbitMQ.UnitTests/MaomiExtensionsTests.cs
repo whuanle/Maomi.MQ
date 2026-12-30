@@ -10,6 +10,51 @@ namespace Maomi.MQ.RabbitMQ.UnitTests;
 
 public class MaomiExtensionsTests
 {
+    [Theory]
+    [InlineData(null)]
+    [InlineData(0)]
+    [InlineData(63)]
+    public void AddMaomiMQ_ShouldUseSameWorkerForOptionsAndGeneratedIds(int? configured)
+    {
+        var services = new ServiceCollection();
+        services.AddMaomiMQ(builder =>
+        {
+            if (configured.HasValue)
+            {
+                builder.WorkId = configured.Value;
+            }
+
+            builder.Rabbit = _ => { };
+        }, []);
+
+        using var rabbit = services.BuildServiceProvider();
+        using var core = new ServiceCollection().AddMaomiMQCore((ushort?)configured).BuildServiceProvider();
+        var worker = rabbit.GetRequiredService<MqOptions>().WorkId;
+
+        Assert.Equal(configured ?? new MqOptionsBuilder().WorkId, worker);
+        Assert.Equal(worker, (int)((rabbit.GetRequiredService<IIdProvider>().NextId() >> 10) & 0x3F));
+        Assert.Equal(worker, (int)((core.GetRequiredService<IIdProvider>().NextId() >> 10) & 0x3F));
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(64)]
+    [InlineData(65536)]
+    [InlineData(-65536)]
+    public void AddMaomiMQ_ShouldRejectInvalidWorkerBeforeNarrowingToUShort(int workId)
+    {
+        var services = new ServiceCollection();
+
+        var error = Assert.Throws<ArgumentOutOfRangeException>(() => services.AddMaomiMQ(builder =>
+        {
+            builder.WorkId = workId;
+            builder.Rabbit = _ => { };
+        }, []));
+
+        Assert.Equal(workId, error.ActualValue);
+        Assert.Empty(services);
+    }
+
     [Fact]
     public void AddMaomiMQ_ShouldThrow_WhenAssemblyContainsDuplicateConsumerQueue()
     {

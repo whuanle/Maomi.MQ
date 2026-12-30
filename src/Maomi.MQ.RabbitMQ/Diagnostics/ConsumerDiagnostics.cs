@@ -5,6 +5,7 @@
 // </copyright>
 
 using Microsoft.Extensions.DependencyInjection;
+using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
@@ -29,8 +30,6 @@ public sealed class ConsumerDiagnostics : IConsumerDiagnostics
     private readonly Counter<int> _messageFailCount;
     private readonly Histogram<long> _messageSize;
 
-    private readonly bool _hasListeners;
-
     /// <summary>
     /// Initializes a new instance of the <see cref="ConsumerDiagnostics"/> class.
     /// </summary>
@@ -54,20 +53,26 @@ public sealed class ConsumerDiagnostics : IConsumerDiagnostics
             "maomimq_consumer_message_received",
             unit: "Byte",
             description: "The size of the received message");
-
-        _hasListeners = Activity.Current != null || ActivitySource.HasListeners() || Listener.IsEnabled();
     }
 
     /// <inheritdoc />
     public Activity? StartConsume(in MessageHeader messageHeader, BasicDeliverEventArgs eventArgs, IConsumerOptions consumerOptions)
     {
-        var activity = ActivitySource.StartActivity(DiagnosticName.ActivitySource.Consumer, ActivityKind.Consumer);
+        // Prefer the client delivery span. When only Maomi is instrumented, read the
+        // publisher context from this delivery instead of keeping it on the consumer.
+        var parent = Activity.Current == null && ActivitySource.HasListeners()
+            ? RabbitMQActivitySource.ContextExtractor(eventArgs.BasicProperties)
+            : default;
+        var activity = ActivitySource.StartActivity(DiagnosticName.ActivitySource.Consumer, ActivityKind.Consumer, parent);
 
-        TagList tagList = BuildTags(messageHeader, consumerOptions, eventArgs.Exchange, eventArgs.RoutingKey);
-        _pullMessageCount.Add(1, tagList);
-        _messageSize.Record(eventArgs.Body.Length, tagList);
+        if (_pullMessageCount.Enabled || _messageSize.Enabled)
+        {
+            TagList tagList = BuildTags(messageHeader, consumerOptions, eventArgs.Exchange, eventArgs.RoutingKey);
+            _pullMessageCount.Add(1, tagList);
+            _messageSize.Record(eventArgs.Body.Length, tagList);
+        }
 
-        if (!_hasListeners || activity == null)
+        if (activity == null)
         {
             return activity;
         }
@@ -83,7 +88,10 @@ public sealed class ConsumerDiagnostics : IConsumerDiagnostics
         activity.SetTag("messaging.app_id", messageHeader.AppId);
         activity.SetTag("messaging.rabbitmq.queue", consumerOptions.Queue);
 
-        Listener.Write(DiagnosticName.Event.ConsumerStart, messageHeader);
+        if (Listener.IsEnabled())
+        {
+            Listener.Write(DiagnosticName.Event.ConsumerStart, messageHeader);
+        }
 
         return activity;
     }
@@ -91,26 +99,34 @@ public sealed class ConsumerDiagnostics : IConsumerDiagnostics
     /// <inheritdoc />
     public void StopConsume(in MessageHeader messageHeader, Activity? activity)
     {
-        if (!_hasListeners || activity == null)
+        if (activity == null)
         {
             return;
         }
 
+        if (Listener.IsEnabled())
+        {
+            Listener.Write(DiagnosticName.Event.ConsumerStop, messageHeader);
+        }
+
         activity.Stop();
-        Listener.Write(DiagnosticName.Event.ConsumerStop, messageHeader);
     }
 
     /// <inheritdoc />
     public void ExceptionConsume(in MessageHeader messageHeader, Exception exception, Activity? activity)
     {
-        if (!_hasListeners || activity == null)
+        if (activity == null)
         {
             return;
         }
 
         activity.AddException(exception);
         activity.SetStatus(ActivityStatusCode.Error);
-        Listener.Write(DiagnosticName.Event.ConsumerExecption, messageHeader);
+
+        if (Listener.IsEnabled())
+        {
+            Listener.Write(DiagnosticName.Event.ConsumerExecption, messageHeader);
+        }
     }
 
     /// <inheritdoc />
@@ -128,7 +144,7 @@ public sealed class ConsumerDiagnostics : IConsumerDiagnostics
     /// <inheritdoc />
     public void ExceptionExecute(in MessageHeader messageHeader, Exception exception, Activity? activity)
     {
-        if (!_hasListeners || activity == null)
+        if (activity == null)
         {
             return;
         }
@@ -152,7 +168,7 @@ public sealed class ConsumerDiagnostics : IConsumerDiagnostics
     /// <inheritdoc />
     public void ExceptionRetry(in MessageHeader messageHeader, Exception exception, Activity? activity)
     {
-        if (!_hasListeners || activity == null)
+        if (activity == null)
         {
             return;
         }
@@ -170,7 +186,7 @@ public sealed class ConsumerDiagnostics : IConsumerDiagnostics
     /// <inheritdoc />
     public void StopFallback(in MessageHeader messageHeader, ConsumerState fallbackState, Activity? activity)
     {
-        if (!_hasListeners || activity == null)
+        if (activity == null)
         {
             return;
         }
@@ -182,7 +198,7 @@ public sealed class ConsumerDiagnostics : IConsumerDiagnostics
     /// <inheritdoc />
     public void ExceptionFallback(in MessageHeader messageHeader, Exception exception, Activity? activity)
     {
-        if (!_hasListeners || activity == null)
+        if (activity == null)
         {
             return;
         }
@@ -194,6 +210,11 @@ public sealed class ConsumerDiagnostics : IConsumerDiagnostics
     /// <inheritdoc />
     public void RecordFail(in MessageHeader messageHeader, IConsumerOptions consumerOptions)
     {
+        if (!_messageFailCount.Enabled)
+        {
+            return;
+        }
+
         TagList tagList = BuildTags(messageHeader, consumerOptions, consumerOptions.BindExchange, consumerOptions.RoutingKey);
         _messageFailCount.Add(1, tagList);
     }

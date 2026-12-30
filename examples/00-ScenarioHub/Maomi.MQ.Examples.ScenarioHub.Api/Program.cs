@@ -1,7 +1,6 @@
 using Maomi.MQ;
 using Maomi.MQ.Models;
 using Maomi.MQ.Samples.ScenarioHub;
-using Polly;
 using RabbitMQ.Client;
 using Scalar.AspNetCore;
 using System.Reflection;

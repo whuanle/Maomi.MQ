@@ -4,7 +4,7 @@
 // Github link: https://github.com/whuanle/Maomi.MQ
 // </copyright>
 
-using Polly.Retry;
+using Paramore.Fences.Retry;
 
 namespace Maomi.MQ;
 

@@ -6,8 +6,8 @@ using Maomi.MQ.Hosts;
 using Maomi.MQ.RabbitMQ.UnitTests.TestDoubles;
 using Microsoft.Extensions.DependencyInjection;
 using Moq;
-using Polly;
-using Polly.Retry;
+using Paramore.Fences;
+using Paramore.Fences.Retry;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
 
@@ -15,6 +15,38 @@ namespace Maomi.MQ.RabbitMQ.UnitTests.Hosts;
 
 public class MessageConsumerTests
 {
+    [Theory]
+    [InlineData("application/json", "Application/Json", "APPLICATION/JSON")]
+    [InlineData("Application/Json", "application/json", "application/json")]
+    [InlineData("application/json", "application/json", "Application/Json")]
+    public async Task ConsumerAsync_DuplicateContentTypes_ShouldUseFirstSerializerIgnoringCase(
+        string firstType, string secondType, string deliveryType)
+    {
+        var second = new Mock<IMessageSerializer>(MockBehavior.Strict);
+        second.SetupGet(x => x.ContentType).Returns(secondType);
+        var provider = CreateServiceProvider(
+            new FixedRetryPolicyFactory(0),
+            [new FakeMessageSerializer(firstType), second.Object]);
+        var channel = CreateAckNackChannel();
+        var received = new List<int>();
+        var handler = new DelegateConsumer(
+            execute: (_, message) =>
+            {
+                received.Add(message.Value);
+                return Task.CompletedTask;
+            },
+            faild: (_, _, _, _) => Task.CompletedTask,
+            fallback: (_, _, _) => Task.FromResult(ConsumerState.Nack));
+        var consumer = new MessageConsumer<TestMessage>(provider, CreateOptions("queue-a"), _ => handler);
+        var delivery = CreateEventArgs(deliveryType, new TestMessage { Value = 42 });
+
+        await consumer.ConsumerAsync(channel.Object, delivery);
+
+        Assert.Equal(42, Assert.Single(received));
+        channel.Verify(x => x.BasicAckAsync(delivery.DeliveryTag, false, It.IsAny<CancellationToken>()), Times.Once);
+        channel.VerifyNoOtherCalls();
+    }
+
     [Fact]
     public async Task ConsumerAsync_WhenConsumerInstanceIsMissing_ShouldNotifyBreakdownAndThrow()
     {
@@ -175,6 +207,102 @@ public class MessageConsumerTests
         channel.Verify(
             x => x.BasicAckAsync(eventArgs.DeliveryTag, false, It.IsAny<CancellationToken>()),
             Times.Once);
+    }
+
+    [Fact]
+    public async Task ConsumerAsync_WhenRetriesAreExhausted_ShouldFallbackOnceAndRespectExplicitRequeue()
+    {
+        var provider = CreateServiceProvider(
+            retryFactory: new FixedRetryPolicyFactory(2),
+            messageSerializers: [new FakeMessageSerializer("application/json")]);
+        var channel = CreateAckNackChannel();
+        var attempts = new List<int>();
+        var fallbacks = new List<(TestMessage? Body, Exception? Error)>();
+        var instance = new DelegateConsumer(
+            execute: async (_, _) =>
+            {
+                await Task.Yield();
+                throw new InvalidOperationException("execute failed");
+            },
+            faild: (_, _, attempt, _) =>
+            {
+                attempts.Add(attempt);
+                return Task.CompletedTask;
+            },
+            fallback: (_, body, error) =>
+            {
+                fallbacks.Add((body, error));
+                return Task.FromResult(ConsumerState.NackAndRequeue);
+            });
+        var consumer = new MessageConsumer<TestMessage>(provider, CreateOptions("queue-a"), _ => instance);
+        var delivery = CreateEventArgs("application/json", new TestMessage { Value = 7 });
+
+        await consumer.ConsumerAsync(channel.Object, delivery);
+
+        Assert.Equal(new[] { 1, 2, 3 }, attempts);
+        var fallback = Assert.Single(fallbacks);
+        Assert.Equal(7, fallback.Body?.Value);
+        Assert.Null(fallback.Error);
+        channel.Verify(x => x.BasicNackAsync(delivery.DeliveryTag, false, true, It.IsAny<CancellationToken>()), Times.Once);
+        channel.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task ConsumerAsync_WhenPolicyCreationFails_ShouldPropagateWithoutFallbackOrAcknowledgement()
+    {
+        var delivery = CreateEventArgs("application/json", new TestMessage());
+        var failure = new InvalidOperationException("policy unavailable");
+        var factory = new Mock<IRetryPolicyFactory>(MockBehavior.Strict);
+        factory.Setup(x => x.CreatePolicy("queue-a", delivery.BasicProperties.MessageId!)).ThrowsAsync(failure);
+        var provider = CreateServiceProvider(factory.Object, [new FakeMessageSerializer("application/json")]);
+        var instance = new DelegateConsumer(
+            execute: (_, _) => throw new InvalidOperationException("unexpected execution"),
+            faild: (_, _, _, _) => throw new InvalidOperationException("unexpected retry"),
+            fallback: (_, _, _) => throw new InvalidOperationException("unexpected fallback"));
+        var consumer = new MessageConsumer<TestMessage>(provider, CreateOptions("queue-a"), _ => instance);
+        var channel = CreateAckNackChannel();
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => consumer.ConsumerAsync(channel.Object, delivery));
+
+        Assert.Same(failure, error);
+        factory.VerifyAll();
+        channel.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task ConsumerAsync_WhenPolicyIsNull_ShouldThrowWithoutExecutionFallbackOrAcknowledgement()
+    {
+        var delivery = CreateEventArgs("application/json", new TestMessage());
+        var factory = new Mock<IRetryPolicyFactory>(MockBehavior.Strict);
+        factory.Setup(x => x.CreatePolicy("queue-a", delivery.BasicProperties.MessageId!))
+            .ReturnsAsync((AsyncRetryPolicy)null!);
+        var provider = CreateServiceProvider(factory.Object, [new FakeMessageSerializer("application/json")]);
+        var callbacks = new List<string>();
+        var handler = new DelegateConsumer(
+            execute: (_, _) =>
+            {
+                callbacks.Add("execute");
+                return Task.CompletedTask;
+            },
+            faild: (_, _, _, _) =>
+            {
+                callbacks.Add("faild");
+                return Task.CompletedTask;
+            },
+            fallback: (_, _, _) =>
+            {
+                callbacks.Add("fallback");
+                return Task.FromResult(ConsumerState.Ack);
+            });
+        var consumer = new MessageConsumer<TestMessage>(provider, CreateOptions("queue-a"), _ => handler);
+        var channel = CreateAckNackChannel();
+
+        var error = await Assert.ThrowsAsync<ArgumentNullException>(() => consumer.ConsumerAsync(channel.Object, delivery));
+
+        Assert.Equal("innerPolicy", error.ParamName);
+        factory.VerifyAll();
+        Assert.Empty(callbacks);
+        channel.VerifyNoOtherCalls();
     }
 
     [Fact]

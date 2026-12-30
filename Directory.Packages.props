@@ -10,8 +10,7 @@
     <PackageVersion Include="Microsoft.SqlServer.Server" Version="1.0.0" />
     <PackageVersion Include="MySqlConnector" Version="2.6.2" />
     <PackageVersion Include="NSwag.AspNetCore" Version="14.6.3" />
-    <PackageVersion Include="Polly" Version="8.7.0" />
-    <PackageVersion Include="Polly.Contrib.WaitAndRetry" Version="1.1.1" />
+    <PackageVersion Include="Paramore.Fences" Version="9.0.3" />
     <PackageVersion Include="protobuf-net" Version="3.4.19" />
     <PackageVersion Include="protobuf-net.Core" Version="3.2.56" />
     <PackageVersion Include="Scalar.AspNetCore" Version="2.12.46" />

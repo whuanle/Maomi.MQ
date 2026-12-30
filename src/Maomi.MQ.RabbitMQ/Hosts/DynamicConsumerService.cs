@@ -15,7 +15,6 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
-using System.Collections.Concurrent;
 
 namespace Maomi.MQ.Hosts;
 
@@ -29,8 +28,12 @@ public class DynamicConsumerService : ConsumerBaseService, IDynamicConsumer
     protected readonly ConnectionPool _connectionPool;
     protected readonly IConnectionObject _connectionObject;
 
-    private readonly ConcurrentDictionary<string, DynamicConsumerRegistration> _consumers;
-    private readonly ConcurrentDictionary<string, string> _consumerTags;
+    // Update the queue and tag indexes together. Never await broker calls under this lock.
+    private readonly object _gate = new();
+    private readonly Dictionary<string, DynamicConsumerRegistration> _consumers = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _consumerTags = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _starting = new(StringComparer.Ordinal);
+    private readonly Dictionary<IChannel, ReturnSubscription> _returnSubscriptions = new(ReferenceEqualityComparer.Instance);
 
     private bool _disposed;
 
@@ -48,10 +51,10 @@ public class DynamicConsumerService : ConsumerBaseService, IDynamicConsumer
     {
         _connectionPool = connectionPool;
         _connectionObject = _connectionPool.Get();
-        _consumers = new();
-        _consumerTags = new();
         _consumerTypeProvider = consumerTypeProvider;
     }
+
+    internal override bool UsesSharedChannel => true;
 
     /// <inheritdoc />
     public virtual Task<string> EventBusAsync<TMessage>(IConsumerOptions consumerOptions)
@@ -65,19 +68,44 @@ public class DynamicConsumerService : ConsumerBaseService, IDynamicConsumer
     where TMessage : class
     where TConsumer : class, IConsumer<TMessage>
     {
-        EnsureQueueCanBeUsed(consumerOptions);
+        using var reservation = ReserveQueue(consumerOptions.Queue);
 
         var consummerChannel = _connectionObject.DefaultChannel;
         await InitQueueAsync(consummerChannel, consumerOptions);
 
         var createConsumer = BuildCreateConsumerHandler(typeof(TMessage));
-        var consumerTag = await createConsumer(this, consummerChannel, typeof(TConsumer), typeof(TMessage), consumerOptions);
+        var subscription = BeginSubscription(consummerChannel);
+        string consumerTag;
+        RegisterConsumerResult result;
+        try
+        {
+            consumerTag = await createConsumer(this, consummerChannel, typeof(TConsumer), typeof(TMessage), consumerOptions);
+            lock (_gate)
+            {
+                result = _disposed
+                    ? RegisterConsumerResult.Disposed
+                    : TryRegisterConsumer(consumerOptions.Queue, new DynamicConsumerRegistration(consumerTag, consummerChannel, ownsChannel: false));
 
-        var registerResult = TryRegisterConsumer(consumerOptions.Queue, new DynamicConsumerRegistration(consumerTag, consummerChannel, ownsChannel: false));
-        if (registerResult != RegisterConsumerResult.Success)
+                // The channel can still publish after the last consumer is cancelled.
+                subscription.Retained |= result == RegisterConsumerResult.Success;
+            }
+        }
+        finally
+        {
+            lock (_gate)
+            {
+                if (--subscription.Pending == 0 && !subscription.Retained && _returnSubscriptions.Remove(consummerChannel))
+                {
+                    subscription.Registration.Dispose();
+                }
+            }
+        }
+
+        if (result != RegisterConsumerResult.Success)
         {
             await consummerChannel.BasicCancelAsync(consumerTag, true);
-            ThrowRegisterConflict(registerResult, consumerOptions.Queue, consumerTag);
+            ObjectDisposedException.ThrowIf(result == RegisterConsumerResult.Disposed, this);
+            ThrowRegisterConflict(result, consumerOptions.Queue, consumerTag);
         }
 
         return consumerTag;
@@ -91,39 +119,71 @@ public class DynamicConsumerService : ConsumerBaseService, IDynamicConsumer
         ConsumerFallbackAsync<TMessage>? fallback = null)
         where TMessage : class
     {
-        EnsureQueueCanBeUsed(consumerOptions);
+        using var reservation = ReserveQueue(consumerOptions.Queue);
 
         var dynamicProxyConsumer = new DynamicProxyConsumer<TMessage>(execute, faild, fallback);
-        var consummerChannel = await _connectionObject.Connection.CreateChannelAsync();
-        await InitQueueAsync(consummerChannel, consumerOptions);
-
-        string consumerTag = await CreateDynamicMessageConsumer<TMessage>(consummerChannel, consumerOptions, dynamicProxyConsumer);
-
-        var registerResult = TryRegisterConsumer(consumerOptions.Queue, new DynamicConsumerRegistration(consumerTag, consummerChannel, ownsChannel: true));
-        if (registerResult != RegisterConsumerResult.Success)
+        var channel = await _connectionObject.Connection.CreateChannelAsync();
+        try
         {
-            await consummerChannel.BasicCancelAsync(consumerTag, true);
-            consummerChannel.Dispose();
-            ThrowRegisterConflict(registerResult, consumerOptions.Queue, consumerTag);
-        }
+            await InitQueueAsync(channel, consumerOptions);
+            var consumerTag = await CreateDynamicMessageConsumer<TMessage>(channel, consumerOptions, dynamicProxyConsumer);
+            RegisterConsumerResult result;
+            lock (_gate)
+            {
+                result = _disposed
+                    ? RegisterConsumerResult.Disposed
+                    : TryRegisterConsumer(consumerOptions.Queue, new DynamicConsumerRegistration(consumerTag, channel, ownsChannel: true));
+            }
 
-        return consumerTag;
+            if (result != RegisterConsumerResult.Success)
+            {
+                await channel.BasicCancelAsync(consumerTag, true);
+                ObjectDisposedException.ThrowIf(result == RegisterConsumerResult.Disposed, this);
+                ThrowRegisterConflict(result, consumerOptions.Queue, consumerTag);
+            }
+
+            return consumerTag;
+        }
+        catch
+        {
+            await DisposeFailedChannelAsync(channel);
+
+            throw;
+        }
     }
 
     /// <inheritdoc />
     public virtual async Task StopConsumerAsync(string queue)
     {
-        if (_consumers.TryRemove(queue, out var registration))
+        DynamicConsumerRegistration? registration;
+        lock (_gate)
         {
-            _consumerTags.TryRemove(registration.ConsumerTag, out _);
-            await CancelAndDisposeConsumerAsync(registration);
+            if (!_consumers.Remove(queue, out registration))
+            {
+                return;
+            }
+
+            _consumerTags.Remove(registration.ConsumerTag);
+            ReleaseQueuePolicy(queue);
         }
+
+        await CancelAndDisposeConsumerAsync(registration);
     }
 
     /// <inheritdoc />
     public virtual async Task StopConsumerTagAsync(string consumerTag)
     {
-        if (_consumerTags.TryRemove(consumerTag, out var queue) && _consumers.TryRemove(queue, out var registration))
+        DynamicConsumerRegistration? registration = null;
+        lock (_gate)
+        {
+            if (_consumerTags.Remove(consumerTag, out var queue))
+            {
+                _consumers.Remove(queue, out registration);
+                ReleaseQueuePolicy(queue);
+            }
+        }
+
+        if (registration != null)
         {
             await CancelAndDisposeConsumerAsync(registration);
             return;
@@ -135,20 +195,33 @@ public class DynamicConsumerService : ConsumerBaseService, IDynamicConsumer
     /// <inheritdoc />
     public override void Dispose()
     {
-        if (_disposed)
+        DynamicConsumerRegistration[] registrations;
+        lock (_gate)
         {
-            return;
-        }
-
-        foreach (var item in _consumers.ToArray())
-        {
-            if (!_consumers.TryRemove(item.Key, out var registration))
+            if (_disposed)
             {
-                continue;
+                return;
             }
 
-            _consumerTags.TryRemove(registration.ConsumerTag, out _);
+            _disposed = true;
+            registrations = _consumers.Values.ToArray();
+            foreach (var queue in _consumers.Keys)
+            {
+                ReleaseQueuePolicy(queue);
+            }
 
+            _consumers.Clear();
+            _consumerTags.Clear();
+            foreach (var subscription in _returnSubscriptions.Values)
+            {
+                subscription.Registration.Dispose();
+            }
+
+            _returnSubscriptions.Clear();
+        }
+
+        foreach (var registration in registrations)
+        {
             try
             {
                 registration.Channel.BasicCancelAsync(registration.ConsumerTag, true).GetAwaiter().GetResult();
@@ -171,9 +244,6 @@ public class DynamicConsumerService : ConsumerBaseService, IDynamicConsumer
             }
         }
 
-        _consumerTags.Clear();
-        _disposed = true;
-
         base.Dispose();
     }
 
@@ -182,6 +252,7 @@ public class DynamicConsumerService : ConsumerBaseService, IDynamicConsumer
     {
         await consummerChannel.BasicQosAsync(prefetchSize: 0, prefetchCount: consumerOptions.Qos, global: false);
         var consumer = new AsyncEventingBasicConsumer(consummerChannel);
+        Func<IServiceProvider, object> resolveConsumer = _ => proxyConsumer;
 
         consumer.ReceivedAsync += async (sender, eventArgs) =>
         {
@@ -191,10 +262,10 @@ public class DynamicConsumerService : ConsumerBaseService, IDynamicConsumer
 
                 using (_logger.BeginScope(loggerState))
                 {
-                    using var scope = _serviceProvider.CreateScope();
+                    await using var scope = _serviceProvider.CreateAsyncScope();
                     var serviceProvider = scope.ServiceProvider;
 
-                    MessageConsumer<TMessage> messageConsumer = new MessageConsumer<TMessage>(serviceProvider, consumerOptions, s => proxyConsumer);
+                    var messageConsumer = new MessageConsumer<TMessage>(serviceProvider, consumerOptions, resolveConsumer);
                     await messageConsumer.ConsumerAsync(consummerChannel, eventArgs);
                 }
             }
@@ -218,12 +289,50 @@ public class DynamicConsumerService : ConsumerBaseService, IDynamicConsumer
         return Task.CompletedTask;
     }
 
-    private void EnsureQueueCanBeUsed(IConsumerOptions consumerOptions)
+    private void ReleaseQueuePolicy(string queue)
     {
-        var existConsumer = _consumerTypeProvider.FirstOrDefault(x => x.Queue == consumerOptions.Queue);
-        if (existConsumer != null)
+        if (_serviceFactory.RetryPolicyFactory is DefaultRetryPolicyFactory policies)
         {
-            throw new ArgumentException($"Queue[{consumerOptions.Queue}] have been used by consumer [{existConsumer.Event.Name}]");
+            policies.ReleaseQueue(queue);
+        }
+    }
+
+    private ReturnSubscription BeginSubscription(IChannel channel)
+    {
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (!_returnSubscriptions.TryGetValue(channel, out var subscription))
+            {
+                subscription = new ReturnSubscription(DefaultChannelReturns.Subscribe(channel, HandleBasicReturnAsync, isHost: false));
+                _returnSubscriptions.Add(channel, subscription);
+            }
+
+            subscription.Pending++;
+            return subscription;
+        }
+    }
+
+    private QueueReservation ReserveQueue(string queue)
+    {
+        for (var i = 0; i < _consumerTypeProvider.Count; i++)
+        {
+            var existing = _consumerTypeProvider[i];
+            if (existing.Queue == queue && existing.ConsumerOptions?.IsBroadcast != true)
+            {
+                throw new ArgumentException($"Queue[{queue}] have been used by consumer [{existing.Event.Name}]");
+            }
+        }
+
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_consumers.ContainsKey(queue) || !_starting.Add(queue))
+            {
+                throw new ArgumentException($"Queue[{queue}] have been used by dynamic consumer");
+            }
+
+            return new QueueReservation(this, queue);
         }
     }
 
@@ -236,7 +345,7 @@ public class DynamicConsumerService : ConsumerBaseService, IDynamicConsumer
 
         if (!_consumerTags.TryAdd(registration.ConsumerTag, queue))
         {
-            _consumers.TryRemove(queue, out _);
+            _consumers.Remove(queue);
             return RegisterConsumerResult.ConsumerTagConflict;
         }
 
@@ -260,11 +369,23 @@ public class DynamicConsumerService : ConsumerBaseService, IDynamicConsumer
 
     private async Task CancelAndDisposeConsumerAsync(DynamicConsumerRegistration registration)
     {
-        await registration.Channel.BasicCancelAsync(registration.ConsumerTag, true);
+        try
+        {
+            await registration.Channel.BasicCancelAsync(registration.ConsumerTag, true);
+        }
+        catch
+        {
+            if (registration.OwnsChannel)
+            {
+                await DisposeFailedChannelAsync(registration.Channel);
+            }
+
+            throw;
+        }
 
         if (registration.OwnsChannel)
         {
-            registration.Channel.Dispose();
+            await registration.Channel.DisposeAsync();
         }
     }
 
@@ -272,7 +393,28 @@ public class DynamicConsumerService : ConsumerBaseService, IDynamicConsumer
     {
         Success,
         QueueConflict,
-        ConsumerTagConflict
+        ConsumerTagConflict,
+        Disposed
+    }
+
+    private readonly struct QueueReservation(DynamicConsumerService owner, string queue) : IDisposable
+    {
+        public void Dispose()
+        {
+            lock (owner._gate)
+            {
+                owner._starting.Remove(queue);
+            }
+        }
+    }
+
+    private sealed class ReturnSubscription(IDisposable registration)
+    {
+        public IDisposable Registration { get; } = registration;
+
+        public int Pending { get; set; }
+
+        public bool Retained { get; set; }
     }
 
     private sealed class DynamicConsumerRegistration

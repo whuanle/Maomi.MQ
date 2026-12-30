@@ -7,7 +7,6 @@
 using Maomi.MQ.Attributes;
 using Maomi.MQ.Consumer;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.DependencyInjection.Extensions;
 using System.Reflection;
 
 namespace Maomi.MQ.Filters;
@@ -19,6 +18,7 @@ namespace Maomi.MQ.Filters;
 public class ConsumerTypeFilter : ITypeFilter
 {
     private readonly HashSet<ConsumerType> _consumers = new();
+    private readonly Dictionary<string, Type> _regularQueues = new(StringComparer.Ordinal);
 
     private readonly ConsumerInterceptor? _consumerInterceptor;
 
@@ -71,12 +71,9 @@ public class ConsumerTypeFilter : ITypeFilter
             consumerAttribute = register.ConsumerOptions.Clone();
         }
 
-        if (_consumers.FirstOrDefault(x => x.Queue == consumerAttribute.Queue) is ConsumerType existConsumerType)
+        if (!consumerAttribute.IsBroadcast && _regularQueues.TryGetValue(consumerAttribute.Queue, out var existing))
         {
-            if (existConsumerType.ConsumerOptions.IsBroadcast != true)
-            {
-                throw new ArgumentException($"Multiple consumers are bound to the same queue. queue: [{consumerAttribute.Queue}],consumer: {existConsumerType.Consumer.Name} and {type.Name}");
-            }
+            throw new ArgumentException($"Multiple consumers are bound to the same queue. queue: [{consumerAttribute.Queue}],consumer: {existing.Name} and {type.Name}");
         }
 
         services.Add(new ServiceDescriptor(serviceType: type, implementationType: type, lifetime: ServiceLifetime.Scoped));
@@ -91,5 +88,9 @@ public class ConsumerTypeFilter : ITypeFilter
         };
 
         _consumers.Add(consumerType);
+        if (!consumerAttribute.IsBroadcast)
+        {
+            _regularQueues.Add(consumerAttribute.Queue, type);
+        }
     }
 }

@@ -4,6 +4,7 @@ using Maomi.MQ.Consumer;
 using Maomi.MQ.Default;
 using Maomi.MQ.Diagnostics;
 using Maomi.MQ.Hosts;
+using Maomi.MQ.RabbitMQ.UnitTests.TestDoubles;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -149,6 +150,48 @@ public class ConsumerBaseServiceTests
         Assert.Equal("ctag-1", tag);
     }
 
+    [Fact]
+    public async Task RegularDelivery_ShouldAwaitAsyncOnlyDependencyDisposalAfterAck()
+    {
+        var harness = new RabbitMqTestHarness();
+        var cleanupStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cleanup = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resource = new Mock<IAsyncDisposable>();
+        resource.Setup(x => x.DisposeAsync())
+            .Callback(() => cleanupStarted.TrySetResult())
+            .Returns(new ValueTask(cleanup.Task));
+        harness.ServiceCollection.AddScoped(_ => resource.Object);
+        harness.ServiceCollection.AddScoped(sp =>
+        {
+            sp.GetRequiredService<IAsyncDisposable>();
+            return new TestConsumer();
+        });
+
+        await using var provider = harness.ServiceCollection.BuildServiceProvider();
+        using var host = ActivatorUtilities.CreateInstance<TestConsumerBaseService>(provider);
+        var channel = harness.SharedChannelMock;
+        await host.SubscribeAsync(channel.Object);
+        var call = Assert.Single(channel.Invocations, x => x.Method.Name == nameof(IChannel.BasicConsumeAsync));
+        var subscription = Assert.IsAssignableFrom<IAsyncBasicConsumer>(call.Arguments[6]);
+        var properties = new BasicProperties { MessageId = "1", ContentType = "application/json" };
+
+        var delivery = subscription.HandleBasicDeliverAsync("tag", 1, false, "", "queue-a", properties, "{}"u8.ToArray());
+        try
+        {
+            await Task.WhenAny(cleanupStarted.Task, delivery).WaitAsync(TimeSpan.FromSeconds(5));
+            channel.Verify(x => x.BasicAckAsync(1, false, It.IsAny<CancellationToken>()), Times.Once);
+            resource.Verify(x => x.DisposeAsync(), Times.Once);
+            Assert.False(delivery.IsCompleted);
+        }
+        finally
+        {
+            cleanup.SetResult();
+        }
+
+        await delivery.WaitAsync(TimeSpan.FromSeconds(5));
+        resource.Verify(x => x.DisposeAsync(), Times.Once);
+    }
+
     private static TestConsumerBaseService CreateService()
     {
         var services = new ServiceCollection();
@@ -195,6 +238,9 @@ public class ConsumerBaseServiceTests
         {
             return BuildCreateConsumerHandler(messageType);
         }
+
+        public Task<string> SubscribeAsync(IChannel channel)
+            => CreateMessageConsumer<TestMessage>(channel, typeof(TestConsumer), typeof(TestMessage), new ConsumerOptions { Queue = "queue-a" });
 
         protected override Task ExecuteAsync(CancellationToken stoppingToken)
         {

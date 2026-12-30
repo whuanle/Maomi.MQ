@@ -28,7 +28,7 @@ public abstract class ConsumerBaseService : BackgroundService
 {
     protected static Dictionary<string, object> CreateLoggerState(BasicDeliverEventArgs eventArgs, IConsumerOptions consumerOptions)
     {
-        return new Dictionary<string, object>
+        return new Dictionary<string, object>(capacity: 7)
         {
             { "Queue", consumerOptions.Queue },
             { "Exchange", eventArgs.Exchange },
@@ -72,8 +72,6 @@ public abstract class ConsumerBaseService : BackgroundService
     /// <returns><see cref="Task"/>.</returns>
     protected virtual async Task InitQueueAsync(IChannel channel, IConsumerOptions consumerOptions)
     {
-        Dictionary<string, object?> arguments = new();
-
         if (consumerOptions.AutoQueueDeclare == AutoQueueDeclare.Disable)
         {
             return;
@@ -82,6 +80,8 @@ public abstract class ConsumerBaseService : BackgroundService
         {
             return;
         }
+
+        Dictionary<string, object?> arguments = new();
 
         /*
          https://www.rabbitmq.com/docs/stomp#queue-parameters
@@ -150,6 +150,8 @@ public abstract class ConsumerBaseService : BackgroundService
     {
         await consummerChannel.BasicQosAsync(prefetchSize: 0, prefetchCount: consumerOptions.Qos, global: false);
         var consumer = new AsyncEventingBasicConsumer(consummerChannel);
+        Func<IServiceProvider, object> resolveConsumer = provider => provider.GetRequiredService(consumerType);
+
         _logger.LogInformation("Start consuming queue [{Queue}] with consumer [{ConsumerType}]", consumerOptions.Queue, consumerType.Name);
         consumer.ReceivedAsync += async (sender, eventArgs) =>
         {
@@ -159,14 +161,8 @@ public abstract class ConsumerBaseService : BackgroundService
 
                 using (_logger.BeginScope(loggerState))
                 {
-                    using var scope = _serviceProvider.CreateScope();
-                    var serviceProvider = scope.ServiceProvider;
-                    MessageConsumer<TMessage> messageConsumer = new MessageConsumer<TMessage>(serviceProvider, consumerOptions, s =>
-                    {
-                        // IConsumer<TMessage>
-                        return s.GetRequiredService(consumerType);
-                    });
-
+                    await using var scope = _serviceProvider.CreateAsyncScope();
+                    var messageConsumer = new MessageConsumer<TMessage>(scope.ServiceProvider, consumerOptions, resolveConsumer);
                     await messageConsumer.ConsumerAsync(consummerChannel, eventArgs);
                 }
             }
@@ -176,13 +172,10 @@ public abstract class ConsumerBaseService : BackgroundService
             }
         };
 
-        consummerChannel.BasicReturnAsync += async (sender, args) =>
+        if (!UsesSharedChannel)
         {
-            using var scope = _serviceProvider.CreateScope();
-            var serviceProvider = scope.ServiceProvider;
-            var breakdown = serviceProvider.GetRequiredService<IBreakdown>();
-            await breakdown.BasicReturnAsync(sender, args);
-        };
+            consummerChannel.BasicReturnAsync += HandleBasicReturnAsync;
+        }
 
         var consumerTag = await consummerChannel.BasicConsumeAsync(
             queue: consumerOptions.Queue,
@@ -190,6 +183,27 @@ public abstract class ConsumerBaseService : BackgroundService
             consumer: consumer);
 
         return consumerTag;
+    }
+
+    internal virtual bool UsesSharedChannel => false;
+
+    internal async Task HandleBasicReturnAsync(object sender, BasicReturnEventArgs args)
+    {
+        await using var scope = _serviceProvider.CreateAsyncScope();
+        var breakdown = scope.ServiceProvider.GetRequiredService<IBreakdown>();
+        await breakdown.BasicReturnAsync(sender, args);
+    }
+
+    internal async Task DisposeFailedChannelAsync(IChannel channel)
+    {
+        try
+        {
+            await channel.DisposeAsync();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to dispose consumer channel after a broker or initialization error.");
+        }
     }
 
     /// <summary>
@@ -201,7 +215,15 @@ public abstract class ConsumerBaseService : BackgroundService
     {
         ArgumentNullException.ThrowIfNull(messageType);
 
-        return _createConsumerHandlers.GetOrAdd(messageType, BuildCreateConsumerHandlerCore);
+        if (_createConsumerHandlers.TryGetValue(messageType, out var handler))
+        {
+            return handler;
+        }
+
+        lock (_createConsumerHandlers)
+        {
+            return _createConsumerHandlers.GetOrAdd(messageType, BuildCreateConsumerHandlerCore);
+        }
     }
 
     private static CreateConsumerHandler BuildCreateConsumerHandlerCore(Type messageType)

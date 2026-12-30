@@ -4,6 +4,7 @@
 // Github link: https://github.com/whuanle/Maomi.MQ
 // </copyright>
 
+using Maomi.MQ.Default;
 using RabbitMQ.Client;
 
 namespace Maomi.MQ;
@@ -15,9 +16,10 @@ namespace Maomi.MQ;
 public class MqOptions
 {
     /// <summary>
-    /// 0-64.
+    /// Worker ID from 0 to 63. Defaults to a random value shared within the process.<br />
+    /// 工作节点号范围为 0 至 63，未配置时使用进程内共享的随机值.
     /// </summary>
-    public int WorkId { get; init; }
+    public int WorkId { get; init; } = DefaultIdProvider.DefaultWorkId;
 
     /// <summary>
     /// App name.

@@ -4,6 +4,7 @@
 // Github link: https://github.com/whuanle/Maomi.MQ
 // </copyright>
 
+using Maomi.MQ.Default;
 using RabbitMQ.Client;
 using System.Reflection;
 
@@ -20,9 +21,10 @@ public class MqOptionsBuilder
     public string AppName { get; set; } = Assembly.GetEntryAssembly()?.GetName()?.Name ?? "unknown";
 
     /// <summary>
-    /// 0-64.
+    /// Worker ID from 0 to 63. Defaults to a random value shared within the process.<br />
+    /// 工作节点号范围为 0 至 63，未配置时使用进程内共享的随机值.
     /// </summary>
-    public int WorkId { get; set; }
+    public int WorkId { get; set; } = DefaultIdProvider.DefaultWorkId;
 
     /// <summary>
     /// Create queues on startup,see <see cref="RabbitMQ.Client.IChannel.QueueDeclareAsync"/>.<br />

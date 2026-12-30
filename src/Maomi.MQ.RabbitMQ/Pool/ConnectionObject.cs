@@ -22,6 +22,7 @@ public class ConnectionObject : IDisposeConnectionObject
     protected Lazy<IChannel> _channel;
     private readonly Func<IConnection> _createConnection;
     private readonly Func<IChannel> _createChannel;
+    private readonly object _lifetime = new();
     private bool disposedValue;
 
     /// <summary>
@@ -67,37 +68,60 @@ public class ConnectionObject : IDisposeConnectionObject
 
     protected virtual void Dispose(bool disposing)
     {
-        if (!disposedValue)
+        lock (_lifetime)
         {
-            if (disposing)
+            if (disposedValue)
             {
-                if (_channel.IsValueCreated)
-                {
-                    _channel.Value.Dispose();
-                }
-
-                if (_connection.IsValueCreated)
-                {
-                    _connection.Value.Dispose();
-                }
+                return;
             }
 
-            disposedValue = true;
+            Volatile.Write(ref disposedValue, true);
+        }
+
+        if (!disposing)
+        {
+            return;
+        }
+
+        try
+        {
+            if (_channel.IsValueCreated)
+            {
+                _channel.Value.Dispose();
+            }
+        }
+        finally
+        {
+            if (_connection.IsValueCreated)
+            {
+                _connection.Value.Dispose();
+            }
         }
     }
 
-    private static T GetOrRetry<T>(ref Lazy<T> resource, Func<T> create)
+    private T GetOrRetry<T>(ref Lazy<T> resource, Func<T> create)
     {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref disposedValue), this);
         var current = Volatile.Read(ref resource);
-        try
+        if (current.IsValueCreated)
         {
             return current.Value;
         }
-        catch
+
+        // Serialize first use with disposal. An initialized channel needs no lock.
+        lock (_lifetime)
         {
-            // Lazy caches factory exceptions. Let the next dispatch retry the initial connection.
-            Interlocked.CompareExchange(ref resource, new Lazy<T>(create), current);
-            throw;
+            ObjectDisposedException.ThrowIf(disposedValue, this);
+            try
+            {
+                return resource.Value;
+            }
+            catch
+            {
+                // Lazy caches factory exceptions. Only retry on a subsequent request.
+                Volatile.Write(ref resource, new Lazy<T>(create));
+                throw;
+            }
         }
     }
 

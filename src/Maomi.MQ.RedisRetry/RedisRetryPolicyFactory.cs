@@ -6,8 +6,8 @@
 
 using Maomi.MQ.Default;
 using Microsoft.Extensions.Logging;
-using Polly;
-using Polly.Retry;
+using Paramore.Fences;
+using Paramore.Fences.Retry;
 using StackExchange.Redis;
 
 namespace Maomi.MQ;

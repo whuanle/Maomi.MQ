@@ -5,11 +5,11 @@
 	</PropertyGroup>
 	
 	<ItemGroup>
+		<InternalsVisibleTo Include="Maomi.MQ.RabbitMQ" />
 		<PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" />
 		<PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" />
 		<PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
-		<PackageReference Include="Polly" />
-		<PackageReference Include="Polly.Contrib.WaitAndRetry" />
+		<PackageReference Include="Paramore.Fences" />
 		<PackageReference Include="Yitter.IdGenerator" />
 	</ItemGroup>
 

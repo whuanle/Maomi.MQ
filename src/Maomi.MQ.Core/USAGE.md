@@ -19,6 +19,8 @@
 - 序列化契约：`IMessageSerializer`。
 - 通用基础服务注册：`AddMaomiMQCore(ushort? workId)`。
 
+`AddMaomiMQCore(null)` 与 RabbitMQ 共用进程启动后首次随机选取的节点号，范围为 0 至 63。显式传入 `0` 会固定使用 0。随机值可能在不同进程间重复，需要避免节点号冲突时，请为各实例指定不同的值。
+
 本包不包含 RabbitMQ 连接、队列声明、发布端或消费者托管服务。需要 RabbitMQ 集成时安装：
 
 ```bash
@@ -76,6 +78,17 @@ public sealed class CustomSerializer : IMessageSerializer
 ```
 
 上例中的 `Encode` / `Decode` 需替换为应用选定的编码实现。自定义格式应使用稳定且唯一的 `ContentType`，并确保发送端和接收端都注册兼容的实现。若只需常见格式，请使用对应的 `Maomi.MQ.Message.*` 包。
+
+## 自定义重试策略迁移
+
+重试策略已从 Polly 迁移到 `Paramore.Fences`。使用默认策略的应用无需修改消费者。自定义 `IRetryPolicyFactory` 或继承重试工厂的项目需要更新以下类型并重新编译，旧版策略程序集与新版接口不兼容。
+
+| 使用位置 | 原类型 | 新类型 |
+|---|---|---|
+| `CreatePolicy` 返回的任务结果、`CreateRetryPolicy` 返回值 | `Polly.Retry.AsyncRetryPolicy` | `Paramore.Fences.Retry.AsyncRetryPolicy` |
+| 重试工厂的 `FaildAsync` 上下文参数 | `Polly.Context` | `Paramore.Fences.Context` |
+
+在重试工厂中引入 `Paramore.Fences` 和 `Paramore.Fences.Retry`。默认策略仍按队列复用，首次执行失败后依次等待 2、4、8 秒，最多重试 3 次。
 
 ## API 边界
 

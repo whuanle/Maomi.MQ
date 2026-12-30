@@ -37,33 +37,14 @@ public class ConsumerType : IComparable<ConsumerType>
     /// <inheritdoc/>
     public override int GetHashCode()
     {
-        if (IsBroadcast)
-        {
-            return HashCode.Combine(Queue, Consumer.Name.ToLower());
-        }
-
-        return HashCode.Combine(Queue);
+        return IsBroadcast ? HashCode.Combine(Queue, Consumer) : HashCode.Combine(Queue);
     }
 
     /// <inheritdoc/>
     public override bool Equals(object? obj)
     {
-        if (obj == null)
-        {
-            return false;
-        }
-
-        if (obj is ConsumerType consumerType)
-        {
-            if (IsBroadcast && consumerType.IsBroadcast)
-            {
-                return consumerType.Queue == this.Queue && consumerType.Consumer == this.Consumer;
-            }
-
-            return consumerType.Queue == this.Queue;
-        }
-
-        return false;
+        return obj is ConsumerType other && Queue == other.Queue
+            && IsBroadcast == other.IsBroadcast && (!IsBroadcast || Consumer == other.Consumer);
     }
 
     /// <inheritdoc/>
@@ -74,17 +55,24 @@ public class ConsumerType : IComparable<ConsumerType>
             return 1;
         }
 
-        if (other.IsBroadcast && IsBroadcast)
+        var queueComparison = string.CompareOrdinal(Queue, other.Queue);
+        if (queueComparison != 0)
         {
-            var queueComparison = this.Queue.CompareTo(other.Queue);
-            if (queueComparison != 0)
-            {
-                return queueComparison;
-            }
-
-            return this.Consumer.Name.ToLower().CompareTo(other.Consumer.Name.ToLower());
+            return queueComparison;
         }
 
-        return this.Queue.CompareTo(other?.Queue);
+        if (!IsBroadcast || !other.IsBroadcast || Consumer == other.Consumer)
+        {
+            return IsBroadcast.CompareTo(other.IsBroadcast);
+        }
+
+        var typeComparison = string.CompareOrdinal(Consumer?.AssemblyQualifiedName, other.Consumer?.AssemblyQualifiedName);
+        if (typeComparison != 0)
+        {
+            return typeComparison;
+        }
+
+        // The same assembly may have been loaded in different load contexts.
+        return (Consumer?.TypeHandle.Value ?? 0).CompareTo(other.Consumer?.TypeHandle.Value ?? 0);
     }
 }

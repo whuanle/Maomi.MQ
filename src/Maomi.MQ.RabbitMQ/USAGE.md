@@ -33,6 +33,7 @@ using System.Reflection;
 
 builder.Services.AddMaomiMQ(options =>
 {
+    // 可选。多实例部署时可给每个实例指定不同的节点号。
     options.WorkId = 1;
     options.AppName = "orders-api";
     options.Rabbit = rabbit =>
@@ -46,6 +47,8 @@ builder.Services.AddMaomiMQ(options =>
 ```
 
 `AddMaomiMQ` 会注册连接、发布服务和 hosted consumer，并扫描传入的程序集。默认扫描 `[Consumer]` 消费者和事件总线类型。生产环境请从安全配置读取 RabbitMQ 凭据。
+
+省略 `WorkId` 时，框架在进程内随机选取一次 0 至 63 的节点号，重启后可能变化。显式设置 `WorkId = 0` 会固定使用 0。不同进程可能随机选到相同的节点号，需要避免冲突时，请为各实例配置不同的 `WorkId`。超出范围的值会在注册时抛出 `ArgumentOutOfRangeException`。
 
 ## 发布消息
 

@@ -33,7 +33,7 @@ public partial class ConsumerHostedService : ConsumerBaseService
 
     protected readonly IReadOnlyList<ConsumerType> _consumerTypes;
     protected readonly Dictionary<string, IChannel> _consumers = new();
-    private bool _basicReturnHandlerRegistered;
+    private volatile bool _stopping;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="ConsumerHostedService"/> class.
@@ -60,17 +60,17 @@ public partial class ConsumerHostedService : ConsumerBaseService
     /// <inheritdoc />
     public override async Task StopAsync(CancellationToken cancellationToken)
     {
-        await CleanupConsumersAsync(cancellationToken);
+        _stopping = true;
         await base.StopAsync(cancellationToken);
+        await CleanupConsumersAsync(cancellationToken);
     }
 
     /// <inheritdoc />
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        var applicationStartedTask = WaitForHostStartedAsync(stoppingToken);
-        await applicationStartedTask;
+        await WaitForHostStartedAsync(stoppingToken);
 
-        if (stoppingToken.IsCancellationRequested)
+        if (stoppingToken.IsCancellationRequested || _stopping)
         {
             return;
         }
@@ -79,35 +79,29 @@ public partial class ConsumerHostedService : ConsumerBaseService
 
         try
         {
-            if (!_basicReturnHandlerRegistered)
-            {
-                _connectionObject.DefaultChannel.BasicReturnAsync += BasicReturnAsync;
-                _basicReturnHandlerRegistered = true;
-            }
-
+            using var returns = DefaultChannelReturns.Subscribe(_connectionObject.DefaultChannel, BasicReturnAsync, isHost: true);
+            using var stopRegistration = stoppingToken.Register(returns.Dispose);
             await WaitReadyInitQueueAsync();
+            stoppingToken.ThrowIfCancellationRequested();
             _logger.LogWarning("The consumer host has been started.");
+
+            await Task.Delay(Timeout.Infinite, stoppingToken);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException || !stoppingToken.IsCancellationRequested)
         {
             _logger.LogError(ex, "An error occurred while declaring the queue.Consumer services have been withdrawn.");
             throw;
         }
-
-        while (!stoppingToken.IsCancellationRequested)
+        finally
         {
-            await Task.Delay(10000, stoppingToken);
+            // Also roll back earlier subscriptions when startup fails partway through.
+            await CleanupConsumersAsync(CancellationToken.None);
         }
-
-        await CleanupConsumersAsync(stoppingToken);
     }
 
-    protected virtual async Task BasicReturnAsync(object sender, BasicReturnEventArgs @event)
+    protected virtual Task BasicReturnAsync(object sender, BasicReturnEventArgs @event)
     {
-        using var scope = _serviceProvider.CreateScope();
-        var serviceProvider = scope.ServiceProvider;
-        var breakdown = serviceProvider.GetRequiredService<IBreakdown>();
-        await breakdown.BasicReturnAsync(sender, @event);
+        return HandleBasicReturnAsync(sender, @event);
     }
 
     protected virtual async Task WaitReadyInitQueueAsync()
@@ -116,6 +110,11 @@ public partial class ConsumerHostedService : ConsumerBaseService
 
         foreach (var consumerType in _consumerTypes)
         {
+            if (_stopping)
+            {
+                return;
+            }
+
             var routingProvider = _serviceProvider.GetRequiredService<IRoutingProvider>();
             var consumerOptions = routingProvider.Get(consumerType.ConsumerOptions);
 
@@ -130,50 +129,64 @@ public partial class ConsumerHostedService : ConsumerBaseService
 
             await InitQueueAsync(_connectionObject.DefaultChannel, consumerOptions);
 
+            if (_stopping)
+            {
+                return;
+            }
+
             if (consumerType.Consumer.GetInterfaces().Any(x => x.IsGenericType && x.GetGenericTypeDefinition() == typeof(IEmptyConsumer<>)))
             {
                 continue;
             }
 
-            var currentChannel = await _connectionObject.Connection.CreateChannelAsync();
             var createConsumer = BuildCreateConsumerHandler(consumerType.Event);
-            var consumerTag = await createConsumer(this, currentChannel, consumerType.Consumer, consumerType.Event, consumerOptions);
-            _consumers.Add(consumerTag, currentChannel);
+            var currentChannel = await _connectionObject.Connection.CreateChannelAsync();
+            if (_stopping)
+            {
+                await currentChannel.DisposeAsync();
+                return;
+            }
+
+            try
+            {
+                var consumerTag = await createConsumer(this, currentChannel, consumerType.Consumer, consumerType.Event, consumerOptions);
+                lock (_consumers)
+                {
+                    _consumers.Add(consumerTag, currentChannel);
+                }
+            }
+            catch
+            {
+                // A failed subscription is not tracked by StopAsync.
+                await DisposeFailedChannelAsync(currentChannel);
+                throw;
+            }
         }
     }
 
     // 避免阻塞 Web 启动，在 ASP.NET Core 启动完毕后才会启动此后台服务
-    private Task<bool> WaitForHostStartedAsync(CancellationToken cancellationToken)
+    private async Task WaitForHostStartedAsync(CancellationToken cancellationToken)
     {
-        var tcs = new TaskCompletionSource<bool>();
-
-        _hostApplicationLifetime.ApplicationStarted.Register(() =>
-        {
-            tcs.TrySetResult(true);
-        });
-
-        cancellationToken.Register(() =>
-        {
-            tcs.TrySetCanceled();
-        });
-
-        return tcs.Task;
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var registration = _hostApplicationLifetime.ApplicationStarted.Register(() => started.TrySetResult());
+        await started.Task.WaitAsync(cancellationToken);
     }
 
     private async Task CleanupConsumersAsync(CancellationToken cancellationToken)
     {
-        if (_basicReturnHandlerRegistered)
+        KeyValuePair<string, IChannel>[] subscriptions;
+        lock (_consumers)
         {
-            _connectionObject.DefaultChannel.BasicReturnAsync -= BasicReturnAsync;
-            _basicReturnHandlerRegistered = false;
+            if (_consumers.Count == 0)
+            {
+                return;
+            }
+
+            subscriptions = _consumers.ToArray();
+            _consumers.Clear();
         }
 
-        if (_consumers.Count == 0)
-        {
-            return;
-        }
-
-        foreach (var item in _consumers.ToArray())
+        foreach (var item in subscriptions)
         {
             try
             {
@@ -191,8 +204,6 @@ public partial class ConsumerHostedService : ConsumerBaseService
                 catch
                 {
                 }
-
-                _consumers.Remove(item.Key);
             }
         }
     }

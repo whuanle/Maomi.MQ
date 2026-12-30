@@ -8,6 +8,25 @@ namespace Maomi.MQ.RabbitMQ.UnitTests.Filters;
 
 public class ConsumerTypeFilterTests
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void BroadcastAndRegularBindingsAreOrderIndependent(bool broadcastFirst)
+    {
+        var filter = new ConsumerTypeFilter();
+        var services = new ServiceCollection();
+        filter.Filter(services, broadcastFirst ? typeof(Broadcast) : typeof(TestConsumer));
+        filter.Filter(services, broadcastFirst ? typeof(TestConsumer) : typeof(Broadcast));
+        var bindings = filter.Build(services).ToArray();
+        Assert.Equal(2, bindings.Length);
+        Assert.NotEqual(bindings[0], bindings[1]);
+        Assert.NotEqual(0, bindings[0].CompareTo(bindings[1]));
+        Assert.Throws<ArgumentException>(() => filter.Filter(services, typeof(TestConsumerDuplicate)));
+    }
+
+    [Consumer("queue-a", IsBroadcast = true)]
+    private sealed class Broadcast : TestConsumer { }
+
     [Fact]
     public void Filter_WithNonConsumerType_ShouldIgnore()
     {
@@ -85,7 +104,7 @@ public class ConsumerTypeFilterTests
     }
 
     [Consumer("queue-a")]
-    private sealed class TestConsumer : IConsumer<TestMessage>
+    private class TestConsumer : IConsumer<TestMessage>
     {
         public Task ExecuteAsync(MessageHeader messageHeader, TestMessage message) => Task.CompletedTask;
 

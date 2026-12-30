@@ -23,18 +23,18 @@ public sealed class TransactionPublisher : SingleChannelPublisher, ITransactionP
     /// <inheritdoc />
     public Task TxSelectAsync(CancellationToken cancellationToken = default)
     {
-        return _channel.Value.TxSelectAsync(cancellationToken);
+        return GetChannel().TxSelectAsync(cancellationToken);
     }
 
     /// <inheritdoc />
     public Task TxCommitAsync(CancellationToken cancellationToken = default)
     {
-        return _channel.Value.TxCommitAsync(cancellationToken);
+        return GetChannel().TxCommitAsync(cancellationToken);
     }
 
     /// <inheritdoc />
     public Task TxRollbackAsync(CancellationToken cancellationToken = default)
     {
-        return _channel.Value.TxRollbackAsync(cancellationToken);
+        return GetChannel().TxRollbackAsync(cancellationToken);
     }
 }

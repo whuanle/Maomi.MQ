@@ -10,7 +10,9 @@ public class MqOptionsBuilderTests
         var builder = new MqOptionsBuilder();
 
         Assert.False(string.IsNullOrWhiteSpace(builder.AppName));
-        Assert.Equal(0, builder.WorkId);
+        Assert.InRange(builder.WorkId, 0, 63);
+        Assert.Equal(builder.WorkId, new MqOptionsBuilder().WorkId);
+        Assert.Equal(builder.WorkId, new MqOptions().WorkId);
         Assert.True(builder.AutoQueueDeclare);
         Assert.Null(builder.MessageSerializers);
     }

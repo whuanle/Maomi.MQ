@@ -24,7 +24,8 @@ public static class MessageHeaderExtensions
     {
         var properties = eventArgs.BasicProperties;
 
-        var header = new MessageHeader
+        // All fields come from the delivery. Skip the default ID, timestamp and properties.
+        return default(MessageHeader) with
         {
             Id = properties.MessageId ?? string.Empty,
             Timestamp = DateTimeOffset.FromUnixTimeMilliseconds(properties.Timestamp.UnixTime),
@@ -35,8 +36,6 @@ public static class MessageHeaderExtensions
             Exchange = eventArgs.Exchange,
             RoutingKey = eventArgs.RoutingKey
         };
-
-        return header;
     }
 
     /// <summary>
@@ -46,7 +45,7 @@ public static class MessageHeaderExtensions
     /// <returns><see cref="MessageHeader"/>.</returns>
     public static MessageHeader GetMessageHeader(this IReadOnlyBasicProperties properties)
     {
-        var header = new MessageHeader
+        return default(MessageHeader) with
         {
             Id = properties.MessageId ?? string.Empty,
             Timestamp = DateTimeOffset.FromUnixTimeMilliseconds(properties.Timestamp.UnixTime),
@@ -57,7 +56,5 @@ public static class MessageHeaderExtensions
             Exchange = properties.Headers != null && properties.Headers.TryGetValue("exchange", out var exchange) ? exchange?.ToString() ?? string.Empty : string.Empty,
             RoutingKey = properties.Headers != null && properties.Headers.TryGetValue("routingKey", out var routingKey) ? routingKey?.ToString() ?? string.Empty : string.Empty
         };
-
-        return header;
     }
 }

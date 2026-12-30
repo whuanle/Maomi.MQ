@@ -58,6 +58,6 @@ public class DefaultRetryPolicyFactoryTests
         var logger = new Mock<ILogger<DefaultRetryPolicyFactory>>();
         var factory = new DefaultRetryPolicyFactory(logger.Object);
 
-        await factory.FaildAsync("q", new Exception("x"), TimeSpan.FromSeconds(1), 2, new Polly.Context());
+        await factory.FaildAsync("q", new Exception("x"), TimeSpan.FromSeconds(1), 2, new Paramore.Fences.Context());
     }
 }

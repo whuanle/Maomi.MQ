@@ -92,7 +92,10 @@ public static partial class MaomiExtensions
     {
         ArgumentNullException.ThrowIfNull(mqOptionsBuilder);
 
-        MqOptionsBuilder optionsBuilder = new();
+        MqOptionsBuilder optionsBuilder = new()
+        {
+            WorkId = MaomiCoreExtensions.ConfiguredWorkId(services) ?? DefaultIdProvider.DefaultWorkId
+        };
         ConnectionFactory connectionFactory = new ConnectionFactory();
 
         mqOptionsBuilder.Invoke(optionsBuilder);
@@ -106,16 +109,17 @@ public static partial class MaomiExtensions
 
         optionsBuilder.MessageSerializers?.Invoke(serializers);
 
+        var workId = DefaultIdProvider.ValidateWorkId(optionsBuilder.WorkId);
         services.AddSingleton<MqOptions>(new MqOptions
         {
             AppName = optionsBuilder.AppName,
-            WorkId = optionsBuilder.WorkId,
+            WorkId = workId,
             AutoQueueDeclare = optionsBuilder.AutoQueueDeclare,
             ConnectionFactory = connectionFactory,
             MessageSerializers = serializers
         });
 
-        services.AddMaomiMQCore((ushort)optionsBuilder.WorkId);
+        services.AddMaomiMQCore(workId);
 
         services.AddScoped<IBreakdown, DefaultBreakdown>();
         services.AddSingleton<IRoutingProvider, RoutingProvider>();

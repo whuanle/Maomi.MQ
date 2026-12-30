@@ -3,11 +3,29 @@ using Maomi.MQ.RabbitMQ.UnitTests.TestDoubles;
 using Microsoft.Extensions.DependencyInjection;
 using Moq;
 using RabbitMQ.Client;
+using RabbitMQ.Client.Events;
 
 namespace Maomi.MQ.RabbitMQ.UnitTests.Publisher;
 
 public class SingleChannelPublisherTests
 {
+    [Fact]
+    public async Task ExplicitPublishCanRetryFailedInitializationWithoutReplayingFirstMessage()
+    {
+        var harness = new RabbitMqTestHarness();
+        var dedicated = harness.CreateAdditionalChannel();
+        harness.ConnectionMock.SetupSequence(c => c.CreateChannelAsync(It.IsAny<CreateChannelOptions?>(), default))
+            .Throws(new IOException()).ReturnsAsync(dedicated.Object);
+        var publisher = ActivatorUtilities.CreateInstance<DefaultMessagePublisher>(harness.BuildProvider());
+        using var single = publisher.CreateSingle();
+
+        await Assert.ThrowsAsync<IOException>(() => single.PublishAsync("ex", "first", new DemoMessage()));
+        await single.PublishAsync("ex", "second", new DemoMessage());
+
+        var call = Assert.Single(dedicated.Invocations, i => i.Method.Name == nameof(IChannel.BasicPublishAsync));
+        Assert.Equal("second", call.Arguments[1]);
+    }
+
     [Fact]
     public async Task CustomPublishAsync_ShouldUseDedicatedChannel()
     {
@@ -69,22 +87,136 @@ public class SingleChannelPublisherTests
     }
 
     [Fact]
-    public void Dispose_ShouldDisposeDedicatedChannel()
+    public async Task Dispose_UnusedPublisher_ShouldNotOpenConnectionOrChannel()
     {
         var harness = new RabbitMqTestHarness();
-        var dedicated = harness.CreateAdditionalChannel("single-ctag");
+        var publisher = ActivatorUtilities.CreateInstance<DefaultMessagePublisher>(harness.BuildProvider());
+        var single = publisher.CreateSingle();
 
-        var provider = harness.BuildProvider();
-        var basePublisher = new DefaultMessagePublisher(
-            provider,
-            harness.MqOptions,
-            harness.ConnectionPool,
-            provider.GetRequiredService<IIdProvider>(),
-            provider.GetRequiredService<Microsoft.Extensions.Logging.ILoggerFactory>());
-
-        var single = basePublisher.CreateSingle();
+        single.Dispose();
         single.Dispose();
 
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => single.PublishAsync("ex", "route", new DemoMessage()));
+        harness.ConnectionFactoryMock.VerifyNoOtherCalls();
+        harness.ConnectionMock.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task Dispose_ShouldDisposeReusedChannelOnlyOnce()
+    {
+        var harness = new RabbitMqTestHarness();
+        var dedicated = harness.CreateAdditionalChannel();
+        var publisher = ActivatorUtilities.CreateInstance<DefaultMessagePublisher>(harness.BuildProvider());
+        var single = publisher.CreateSingle();
+
+        await single.PublishAsync("ex", "route", new DemoMessage());
+        await single.PublishAsync("ex", "route", new DemoMessage());
+        single.Dispose();
+        single.Dispose();
+
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => single.PublishAsync("ex", "route", new DemoMessage()));
+        harness.ConnectionMock.Verify(x => x.CreateChannelAsync(
+            It.IsAny<CreateChannelOptions?>(), It.IsAny<CancellationToken>()), Times.Once);
+        dedicated.Verify(x => x.Dispose(), Times.Once);
+    }
+
+    [Fact]
+    public async Task Dispose_AfterChannelCreationFailed_ShouldNotRethrow()
+    {
+        var harness = new RabbitMqTestHarness();
+        var failure = new InvalidOperationException("Channel unavailable");
+        harness.ConnectionMock.Setup(x => x.CreateChannelAsync(
+            It.IsAny<CreateChannelOptions?>(), It.IsAny<CancellationToken>())).Throws(failure);
+        var publisher = ActivatorUtilities.CreateInstance<DefaultMessagePublisher>(harness.BuildProvider());
+        var single = publisher.CreateSingle();
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => single.PublishAsync("ex", "route", new DemoMessage()));
+        Assert.Same(failure, error);
+        single.Dispose();
+
+        harness.ConnectionMock.Verify(x => x.CreateChannelAsync(
+            It.IsAny<CreateChannelOptions?>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task TxSelectAsync_WhenBreakdownResolutionFails_ShouldReleaseChannelOnlyOnce()
+    {
+        var harness = new RabbitMqTestHarness();
+        var dedicated = harness.CreateAdditionalChannel();
+        var failure = new InvalidOperationException("Breakdown resolution failed");
+        harness.ServiceCollection.AddScoped<IBreakdown>(_ => throw failure);
+        var publisher = ActivatorUtilities.CreateInstance<DefaultMessagePublisher>(harness.BuildProvider());
+        var transaction = publisher.CreateTransaction();
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => transaction.TxSelectAsync());
+        Assert.Same(failure, error);
+        dedicated.Verify(x => x.Dispose(), Times.Once);
+
+        var repeated = await Assert.ThrowsAsync<InvalidOperationException>(() => transaction.TxSelectAsync());
+        Assert.Same(failure, repeated);
+        transaction.Dispose();
+        harness.ConnectionMock.Verify(x => x.CreateChannelAsync(
+            It.IsAny<CreateChannelOptions?>(), It.IsAny<CancellationToken>()), Times.Once);
+        dedicated.Verify(x => x.Dispose(), Times.Once);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PublishAsync_WhenReturnSubscriptionFails_ShouldCleanUpAndPreserveError(bool disposeFails)
+    {
+        var harness = new RabbitMqTestHarness();
+        var dedicated = harness.CreateAdditionalChannel();
+        var failure = new InvalidOperationException("Return subscription failed");
+        dedicated.SetupAdd(x => x.BasicReturnAsync += It.IsAny<AsyncEventHandler<BasicReturnEventArgs>>())
+            .Throws(failure);
+        if (disposeFails)
+        {
+            dedicated.Setup(x => x.Dispose()).Throws(new IOException("Channel cleanup failed"));
+        }
+
+        var publisher = ActivatorUtilities.CreateInstance<DefaultMessagePublisher>(harness.BuildProvider());
+        var single = publisher.CreateSingle();
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => single.PublishAsync("ex", "route", new DemoMessage()));
+        Assert.Same(failure, error);
+        single.Dispose();
+        dedicated.Verify(x => x.Dispose(), Times.Once);
+    }
+
+    [Fact]
+    public async Task Dispose_DuringFirstChannelCreation_ShouldReleaseChannelOnce()
+    {
+        var harness = new RabbitMqTestHarness();
+        var dedicated = harness.CreateAdditionalChannel();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var channel = new TaskCompletionSource<IChannel>(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.ConnectionMock.Setup(x => x.CreateChannelAsync(
+            It.IsAny<CreateChannelOptions?>(), It.IsAny<CancellationToken>()))
+            .Callback(() => started.SetResult())
+            .Returns(channel.Task);
+        var publisher = ActivatorUtilities.CreateInstance<DefaultMessagePublisher>(harness.BuildProvider());
+        var single = publisher.CreateSingle();
+
+        var publish = Task.Run(() => single.PublishAsync("ex", "route", new DemoMessage()));
+        var disposing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task dispose;
+        try
+        {
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            dispose = Task.Run(() =>
+            {
+                disposing.SetResult();
+                single.Dispose();
+            });
+            await disposing.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            channel.SetResult(dedicated.Object);
+        }
+
+        await Task.WhenAll(publish, dispose).WaitAsync(TimeSpan.FromSeconds(5));
         dedicated.Verify(x => x.Dispose(), Times.Once);
     }
 

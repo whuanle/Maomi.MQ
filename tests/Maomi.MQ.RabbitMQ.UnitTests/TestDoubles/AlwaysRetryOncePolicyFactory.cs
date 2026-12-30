@@ -1,6 +1,6 @@
 using Moq;
-using Polly;
-using Polly.Retry;
+using Paramore.Fences;
+using Paramore.Fences.Retry;
 
 namespace Maomi.MQ.RabbitMQ.UnitTests.TestDoubles;
 

@@ -4,11 +4,44 @@ using Maomi.MQ.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
+using System.Diagnostics.Metrics;
 
 namespace Maomi.MQ.RabbitMQ.UnitTests.Diagnostics;
 
 public class ConsumerDiagnosticsTests
 {
+    [Theory]
+    [InlineData("maomimq_consumer_message_pull_count", 1)]
+    [InlineData("maomimq_consumer_message_received", 12)]
+    [InlineData("maomimq_consumer_message_faild_count", 1)]
+    public void MetricsCanBeEnabledIndividuallyAfterStartup(string name, long expected)
+    {
+        using var provider = new ServiceCollection().AddMetrics().BuildServiceProvider();
+        var diagnostics = new ConsumerDiagnostics(provider);
+        var meter = provider.GetRequiredService<IMeterFactory>().Create(DiagnosticName.Meter.Consumer);
+        var options = new ConsumerOptions { Queue = "q" };
+        var header = new MessageHeader { AppId = "app", ContentType = "application/json" };
+        var delivery = new BasicDeliverEventArgs("tag", 1, false, "ex", "route", new BasicProperties(), new byte[12], default);
+        var measurements = new List<long>();
+        using var listener = new MeterListener
+        {
+            InstrumentPublished = (instrument, owner) =>
+            {
+                if (instrument.Meter == meter && instrument.Name == name)
+                {
+                    owner.EnableMeasurementEvents(instrument);
+                }
+            }
+        };
+        listener.SetMeasurementEventCallback<int>((_, value, _, _) => measurements.Add(value));
+        listener.SetMeasurementEventCallback<long>((_, value, _, _) => measurements.Add(value));
+        listener.Start();
+        using var activity = diagnostics.StartConsume(header, delivery, options);
+        diagnostics.RecordFail(header, options);
+        diagnostics.StopConsume(header, activity);
+        Assert.Equal(expected, Assert.Single(measurements));
+    }
+
     [Fact]
     public void StartAndStopConsume_ShouldNotThrow()
     {
