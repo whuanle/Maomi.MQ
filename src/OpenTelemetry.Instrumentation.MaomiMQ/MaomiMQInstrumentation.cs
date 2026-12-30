@@ -20,25 +20,15 @@ internal sealed class MaomiMQInstrumentation : IDisposable
     private readonly object lockObject = new();
     private readonly List<IDisposable> listenerSubscriptions = new List<IDisposable>();
 
-    private readonly IDisposable? allListenersSubscription;
+    private readonly IDisposable allListenersSubscription;
 
     private bool disposed;
-
-    public MaomiMQInstrumentation()
-        : this(new MaomiMQInstrumentationOptions())
-    {
-    }
 
     public MaomiMQInstrumentation(MaomiMQInstrumentationOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
 
         this.options = options;
-        if (this.options.Enrich == null && !this.options.RecordException)
-        {
-            return;
-        }
-
         this.allListenersSubscription = DiagnosticListener.AllListeners.Subscribe(new AllListenerObserver(this));
     }
 
@@ -52,21 +42,16 @@ internal sealed class MaomiMQInstrumentation : IDisposable
             }
 
             this.disposed = true;
-            this.allListenersSubscription?.Dispose();
-
-            foreach (var subscription in this.listenerSubscriptions)
-            {
-                subscription.Dispose();
-            }
-
-            this.listenerSubscriptions.Clear();
         }
-    }
 
-    private static bool IsMaomiMqListener(string listenerName)
-    {
-        return listenerName == DiagnosticName.Listener.Publisher
-            || listenerName == DiagnosticName.Listener.Consumer;
+        // AllListeners can call back into SubscribeListener while holding its own lock.
+        this.allListenersSubscription.Dispose();
+        foreach (var subscription in this.listenerSubscriptions)
+        {
+            subscription.Dispose();
+        }
+
+        this.listenerSubscriptions.Clear();
     }
 
     private static bool HasExceptionEvent(Activity activity)
@@ -82,10 +67,10 @@ internal sealed class MaomiMQInstrumentation : IDisposable
         return false;
     }
 
-    private void HandleEvent(KeyValuePair<string, object?> value)
+    private void HandleEvent(string sourceName, KeyValuePair<string, object?> value)
     {
         var activity = Activity.Current;
-        if (activity == null || !activity.IsAllDataRequested)
+        if (activity == null || !activity.IsAllDataRequested || activity.Source.Name != sourceName)
         {
             return;
         }
@@ -117,23 +102,29 @@ internal sealed class MaomiMQInstrumentation : IDisposable
 
     private void SubscribeListener(DiagnosticListener listener)
     {
-        if (!IsMaomiMqListener(listener.Name))
+        var sourceName = listener.Name switch
+        {
+            MqTelemetryNames.PublisherListener => MqTelemetryNames.Publisher,
+            MqTelemetryNames.ConsumerListener => MqTelemetryNames.Consumer,
+            _ => null,
+        };
+        if (sourceName == null)
         {
             return;
         }
 
-        var subscription = listener.Subscribe(new EventObserver(this));
+        var subscription = listener.Subscribe(new EventObserver(this, sourceName));
 
         lock (this.lockObject)
         {
-            if (this.disposed)
+            if (!this.disposed)
             {
-                subscription.Dispose();
+                this.listenerSubscriptions.Add(subscription);
                 return;
             }
-
-            this.listenerSubscriptions.Add(subscription);
         }
+
+        subscription.Dispose();
     }
 
     private sealed class AllListenerObserver : IObserver<DiagnosticListener>
@@ -163,9 +154,12 @@ internal sealed class MaomiMQInstrumentation : IDisposable
     {
         private readonly MaomiMQInstrumentation instrumentation;
 
-        public EventObserver(MaomiMQInstrumentation instrumentation)
+        private readonly string sourceName;
+
+        public EventObserver(MaomiMQInstrumentation instrumentation, string sourceName)
         {
             this.instrumentation = instrumentation;
+            this.sourceName = sourceName;
         }
 
         public void OnCompleted()
@@ -178,7 +172,7 @@ internal sealed class MaomiMQInstrumentation : IDisposable
 
         public void OnNext(KeyValuePair<string, object?> value)
         {
-            this.instrumentation.HandleEvent(value);
+            this.instrumentation.HandleEvent(this.sourceName, value);
         }
     }
 }

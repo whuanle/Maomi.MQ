@@ -1,0 +1,8 @@
+<Project>
+  <!-- Legacy Core packages defined the same public types. Check resolved NuGet references only. -->
+  <Target Name="MaomiMqCheckCoreCompatibility" BeforeTargets="CoreCompile"
+          Condition="'$(MaomiMqCoreForwardsPrimitives)' != 'true'">
+    <Error Code="MAOMIMQ001" Condition="'%(ReferencePath.NuGetPackageId)' == 'Maomi.MQ.Core'"
+           Text="Maomi.MQ.Core %(ReferencePath.NuGetPackageVersion) and Maomi.MQ.Primitives both define the serializer and ID types. Upgrade Maomi.MQ.Core to the matching release and include its buildTransitive assets." />
+  </Target>
+</Project>

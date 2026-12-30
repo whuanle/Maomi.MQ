@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>Optional serialization and Snowflake ID primitives for Maomi.MQ.</Description>
+    <PackageReleaseNotes>Serializer and ID contracts extracted from Maomi.MQ.Core with type forwarding.</PackageReleaseNotes>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="buildTransitive\Maomi.MQ.Primitives.targets" Pack="true" PackagePath="buildTransitive" />
+    <PackageReference Include="Yitter.IdGenerator" />
+  </ItemGroup>
+</Project>

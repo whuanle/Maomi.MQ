@@ -1,0 +1,20 @@
+kauto-0 cdc --count 307200 --seed 12345 --concurrency 8 --phase-ms 30 --batch 512 --batch-kib 1024 --adaptive 1
+pauto-0 jobs --count 60000 --seed 12345 --phase-ms 2 --concurrency 8 --adaptive 1
+kmid-0 cdc --count 307200 --seed 12345 --concurrency 8 --phase-ms 30 --batch 256 --batch-kib 512
+pmid-0 jobs --count 60000 --seed 12345 --phase-ms 2 --concurrency 4
+kmax-0 cdc --count 307200 --seed 12345 --concurrency 8 --phase-ms 30 --batch 512 --batch-kib 1024
+pmax-0 jobs --count 60000 --seed 12345 --phase-ms 2 --concurrency 8
+kmid-1 cdc --count 307200 --seed 12346 --concurrency 8 --phase-ms 30 --batch 256 --batch-kib 512
+pmid-1 jobs --count 60000 --seed 12346 --phase-ms 2 --concurrency 4
+kmax-1 cdc --count 307200 --seed 12346 --concurrency 8 --phase-ms 30 --batch 512 --batch-kib 1024
+pmax-1 jobs --count 60000 --seed 12346 --phase-ms 2 --concurrency 8
+kauto-1 cdc --count 307200 --seed 12346 --concurrency 8 --phase-ms 30 --batch 512 --batch-kib 1024 --adaptive 1
+pauto-1 jobs --count 60000 --seed 12346 --phase-ms 2 --concurrency 8 --adaptive 1
+kmax-2 cdc --count 307200 --seed 12347 --concurrency 8 --phase-ms 30 --batch 512 --batch-kib 1024
+pmax-2 jobs --count 60000 --seed 12347 --phase-ms 2 --concurrency 8
+kauto-2 cdc --count 307200 --seed 12347 --concurrency 8 --phase-ms 30 --batch 512 --batch-kib 1024 --adaptive 1
+pauto-2 jobs --count 60000 --seed 12347 --phase-ms 2 --concurrency 8 --adaptive 1
+kmid-2 cdc --count 307200 --seed 12347 --concurrency 8 --phase-ms 30 --batch 256 --batch-kib 512
+pmid-2 jobs --count 60000 --seed 12347 --phase-ms 2 --concurrency 4
+kguard-0 cdc --count 196608 --seed 12345 --concurrency 8 --phase-ms 12 --batch 512 --batch-kib 1024 --adaptive 1 --target-ms 6 --interval-ms 250
+pguard-0 jobs --count 18000 --seed 12345 --phase-ms 3 --concurrency 8 --adaptive 1 --target-ms 1 --interval-ms 150

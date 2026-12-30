@@ -5,6 +5,8 @@
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
   </PropertyGroup>
   <ItemGroup>
+    <PackageVersion Include="Confluent.Kafka" Version="2.16.0" />
+    <PackageVersion Include="DotPulsar" Version="5.3.4" />
     <PackageVersion Include="ApacheThrift" Version="0.24.0" />
     <PackageVersion Include="Microsoft.Data.SqlClient" Version="7.0.2" />
     <PackageVersion Include="Microsoft.SqlServer.Server" Version="1.0.0" />
@@ -21,6 +23,7 @@
     <PackageVersion Include="MediatR" Version="14.2.0" />
     <PackageVersion Include="StackExchange.Redis" Version="3.1.31" />
     <PackageVersion Include="OpenTelemetry.Api" Version="1.18.0" />
+    <PackageVersion Include="OpenTelemetry" Version="1.18.0" />
     <PackageVersion Include="AutoFixture.AutoMoq" Version="5.0.0-preview0012" />
     <PackageVersion Include="AutoFixture.Xunit2" Version="5.0.0-preview0012" />
     <PackageVersion Include="coverlet.collector" Version="10.0.1" />

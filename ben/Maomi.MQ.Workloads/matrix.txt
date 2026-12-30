@@ -1,0 +1,59 @@
+logs-0 logs --count 500000 --seed 12345 --concurrency 8
+longlogs-0 longlogs --count 20000 --seed 12345 --concurrency 8
+cdc-0 cdc --count 409600 --seed 12345 --concurrency 8
+orders-0 orders --count 50000 --seed 12345 --concurrency 8
+hotorders-0 hotorders --count 50000 --seed 12345 --concurrency 8
+jobs-0 jobs --count 50000 --seed 12345 --concurrency 8
+cdc-1 cdc --count 409600 --seed 12346 --concurrency 8
+orders-1 orders --count 50000 --seed 12346 --concurrency 8
+hotorders-1 hotorders --count 50000 --seed 12346 --concurrency 8
+jobs-1 jobs --count 50000 --seed 12346 --concurrency 8
+logs-1 logs --count 500000 --seed 12346 --concurrency 8
+longlogs-1 longlogs --count 20000 --seed 12346 --concurrency 8
+hotorders-2 hotorders --count 50000 --seed 12347 --concurrency 8
+jobs-2 jobs --count 50000 --seed 12347 --concurrency 8
+logs-2 logs --count 500000 --seed 12347 --concurrency 8
+longlogs-2 longlogs --count 20000 --seed 12347 --concurrency 8
+cdc-2 cdc --count 409600 --seed 12347 --concurrency 8
+orders-2 orders --count 50000 --seed 12347 --concurrency 8
+fastfetch-0 longlogs --count 20000 --seed 12345 --concurrency 8 --fetch-backoff-ms 10
+bigbatch-0 longlogs --count 20000 --seed 12345 --concurrency 8 --batch-kib 2048
+jobs16-0 jobs --count 50000 --seed 12345 --concurrency 16
+logs4k-0 logs --count 500000 --seed 12345 --concurrency 8 --window 4096
+slow-0 cdc --count 409600 --seed 12345 --concurrency 8 --sink-ms 8
+slow512-0 cdc --count 409600 --seed 12345 --concurrency 8 --sink-ms 8 --batch 512
+bigbatch-1 longlogs --count 20000 --seed 12346 --concurrency 8 --batch-kib 2048
+jobs16-1 jobs --count 50000 --seed 12346 --concurrency 16
+logs4k-1 logs --count 500000 --seed 12346 --concurrency 8 --window 4096
+slow-1 cdc --count 409600 --seed 12346 --concurrency 8 --sink-ms 8
+slow512-1 cdc --count 409600 --seed 12346 --concurrency 8 --sink-ms 8 --batch 512
+fastfetch-1 longlogs --count 20000 --seed 12346 --concurrency 8 --fetch-backoff-ms 10
+jobs16-2 jobs --count 50000 --seed 12347 --concurrency 16
+logs4k-2 logs --count 500000 --seed 12347 --concurrency 8 --window 4096
+slow-2 cdc --count 409600 --seed 12347 --concurrency 8 --sink-ms 8
+slow512-2 cdc --count 409600 --seed 12347 --concurrency 8 --sink-ms 8 --batch 512
+fastfetch-2 longlogs --count 20000 --seed 12347 --concurrency 8 --fetch-backoff-ms 10
+bigbatch-2 longlogs --count 20000 --seed 12347 --concurrency 8 --batch-kib 2048
+control-0 longlogs --count 20000 --seed 12345 --concurrency 8 --batch-kib 512
+repeat2m-0 longlogs --count 20000 --seed 12345 --concurrency 8 --batch-kib 2048
+zstd2m-0 longlogs --count 20000 --seed 12345 --concurrency 8 --batch-kib 2048 --compression zstd
+db256-0 cdc --count 409600 --seed 12345 --concurrency 8 --sink-ms 30
+db512-0 cdc --count 409600 --seed 12345 --concurrency 8 --sink-ms 30 --batch 512
+repeat2m-1 longlogs --count 20000 --seed 12346 --concurrency 8 --batch-kib 2048
+zstd2m-1 longlogs --count 20000 --seed 12346 --concurrency 8 --batch-kib 2048 --compression zstd
+db256-1 cdc --count 409600 --seed 12346 --concurrency 8 --sink-ms 30
+db512-1 cdc --count 409600 --seed 12346 --concurrency 8 --sink-ms 30 --batch 512
+control-1 longlogs --count 20000 --seed 12346 --concurrency 8 --batch-kib 512
+zstd2m-2 longlogs --count 20000 --seed 12347 --concurrency 8 --batch-kib 2048 --compression zstd
+db256-2 cdc --count 409600 --seed 12347 --concurrency 8 --sink-ms 30
+db512-2 cdc --count 409600 --seed 12347 --concurrency 8 --sink-ms 30 --batch 512
+control-2 longlogs --count 20000 --seed 12347 --concurrency 8 --batch-kib 512
+repeat2m-2 longlogs --count 20000 --seed 12347 --concurrency 8 --batch-kib 2048
+dbwide-0 cdc --count 409600 --seed 12345 --concurrency 8 --sink-ms 30 --batch 512 --batch-kib 1024
+dbbuffer-0 cdc --count 409600 --seed 12345 --concurrency 8 --sink-ms 30 --prefetch 32
+dbbuffer-1 cdc --count 409600 --seed 12346 --concurrency 8 --sink-ms 30 --prefetch 32
+dbwide-1 cdc --count 409600 --seed 12346 --concurrency 8 --sink-ms 30 --batch 512 --batch-kib 1024
+dbwide-2 cdc --count 409600 --seed 12347 --concurrency 8 --sink-ms 30 --batch 512 --batch-kib 1024
+dbbuffer-2 cdc --count 409600 --seed 12347 --concurrency 8 --sink-ms 30 --prefetch 32
+manylogs-0 logs --count 4000000 --seed 12345 --concurrency 8
+manyjobs-0 jobs --count 500000 --seed 12345 --concurrency 8

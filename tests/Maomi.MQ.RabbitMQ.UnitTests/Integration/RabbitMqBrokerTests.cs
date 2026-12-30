@@ -1,7 +1,10 @@
 using Maomi.MQ.Consumer;
+using Maomi.MQ.Diagnostics;
 using Maomi.MQ.Pool;
 using Microsoft.Extensions.DependencyInjection;
 using RabbitMQ.Client;
+using System.Diagnostics;
+using System.Text;
 
 namespace Maomi.MQ.RabbitMQ.UnitTests.Integration;
 
@@ -10,6 +13,61 @@ namespace Maomi.MQ.RabbitMQ.UnitTests.Integration;
 public class RabbitMqBrokerTests
 {
     private const string BrokerVariable = "MQ_TEST_RABBIT";
+
+    [BrokerFact]
+    public async Task MaomiOnlyTracingCarriesW3CContextAcrossBroker()
+    {
+        using var provider = CreateProvider();
+        await using var scope = provider.CreateAsyncScope();
+        var subscriptions = provider.GetRequiredService<IDynamicConsumer>();
+        await using var control = await OpenChannelAsync(provider);
+        var queue = await DeclareQueueAsync(control);
+        var options = new ConsumerOptions { Queue = queue, AutoQueueDeclare = AutoQueueDeclare.Disable };
+        string messageId = Guid.NewGuid().ToString("N");
+        var published = new TaskCompletionSource<Activity>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var consumed = new TaskCompletionSource<Activity>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var traces = new ActivityListener
+        {
+            ShouldListenTo = s => s.Name is DiagnosticName.ActivitySource.Publisher or DiagnosticName.ActivitySource.Consumer,
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
+            ActivityStopped = activity =>
+            {
+                if (Equals(activity.GetTagItem("messaging.message_id"), messageId))
+                {
+                    var completion = activity.Kind == ActivityKind.Producer ? published : consumed;
+                    completion.TrySetResult(activity);
+                }
+            },
+        };
+        ActivitySource.AddActivityListener(traces);
+
+        var received = new TaskCompletionSource<MessageHeader>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await subscriptions.ConsumerAsync<string>(options, (header, _) =>
+        {
+            received.TrySetResult(header);
+            return Task.CompletedTask;
+        });
+        var publisher = scope.ServiceProvider.GetRequiredService<IMessagePublisher>();
+        using var confirmed = publisher.CreateSingle(new CreateChannelOptions(true, true));
+        using var upstream = new Activity("upstream").SetIdFormat(ActivityIdFormat.W3C).Start();
+        upstream.TraceStateString = "vendor=broker";
+        await confirmed.PublishAsync("", queue, "trace", new BasicProperties { MessageId = messageId });
+
+        var timeout = TimeSpan.FromSeconds(15);
+        var send = await published.Task.WaitAsync(timeout);
+        var header = await received.Task.WaitAsync(timeout);
+        var consume = await consumed.Task.WaitAsync(timeout);
+        await subscriptions.StopConsumerAsync(queue);
+        var headers = Assert.IsAssignableFrom<IReadOnlyBasicProperties>(header.Properties).Headers;
+        Assert.NotNull(headers);
+        Assert.Equal(send.Id, Encoding.UTF8.GetString(Assert.IsType<byte[]>(headers["traceparent"])));
+        Assert.Equal(upstream.TraceStateString, Encoding.UTF8.GetString(Assert.IsType<byte[]>(headers["tracestate"])));
+        Assert.Equal(upstream.TraceId, send.TraceId);
+        Assert.Equal(send.TraceId, consume.TraceId);
+        Assert.Equal(send.SpanId, consume.ParentSpanId);
+        Assert.Equal(upstream.TraceStateString, consume.TraceStateString);
+        Assert.NotEqual(ActivityStatusCode.Error, consume.Status);
+    }
 
     [BrokerFact]
     public async Task RollbackDiscardsOnlyUncommittedMessages()

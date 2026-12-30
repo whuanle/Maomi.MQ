@@ -190,7 +190,7 @@ public partial class DefaultMessagePublisher : IMessagePublisher, IChannelMessag
             await channel.BasicPublishAsync(
                 exchange: exchange,
                 routingKey: routingKey,
-                basicProperties: properties,
+                basicProperties: WithTraceContext(properties, activity),
                 body: body,
                 mandatory: true,
                 cancellationToken: cancellationToken);
@@ -243,7 +243,7 @@ public partial class DefaultMessagePublisher : IMessagePublisher, IChannelMessag
             await channel.BasicPublishAsync(
                 exchange: exchange,
                 routingKey: routingKey,
-                basicProperties: properties,
+                basicProperties: WithTraceContext(properties, activity),
                 body: message,
                 mandatory: true,
                 cancellationToken: cancellationToken);
@@ -282,6 +282,31 @@ public partial class DefaultMessagePublisher : IMessagePublisher, IChannelMessag
         properties.Type = typeof(TMessage).FullName;
 
         properties.Headers = properties.Headers ?? new Dictionary<string, object?>();
+    }
+
+    private static BasicProperties WithTraceContext(BasicProperties properties, Activity? activity)
+    {
+        if (activity?.IdFormat != ActivityIdFormat.W3C || activity.Id == null)
+        {
+            return properties;
+        }
+
+        // The client injects its own span only when RabbitMQ.Client.Publisher is enabled.
+        // Give it a per-send copy so neither injector leaks context into reused properties.
+        var original = properties.Headers;
+        var headers = original == null
+            ? new Dictionary<string, object?>()
+            : new Dictionary<string, object?>(original);
+        if (original?.ContainsKey("traceparent") != true && original?.ContainsKey("tracestate") != true)
+        {
+            headers["traceparent"] = activity.Id;
+            if (!string.IsNullOrEmpty(activity.TraceStateString))
+            {
+                headers["tracestate"] = activity.TraceStateString;
+            }
+        }
+
+        return new BasicProperties(properties) { Headers = headers };
     }
 
     private IRouterKeyOptions ResolveQueueNameOptions(Type messageType)

@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
 	<PropertyGroup>
 	</PropertyGroup>
@@ -8,7 +8,7 @@
 	</ItemGroup>
 
 	<ItemGroup>
-	  <ProjectReference Include="..\..\Maomi.MQ.Core\Maomi.MQ.Core.csproj" />
+	  <ProjectReference Include="..\..\Maomi.MQ.Primitives\Maomi.MQ.Primitives.csproj" />
 	</ItemGroup>
 
 </Project>

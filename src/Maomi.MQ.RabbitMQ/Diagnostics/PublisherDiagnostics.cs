@@ -4,7 +4,6 @@
 // Github link: https://github.com/whuanle/Maomi.MQ
 // </copyright>
 
-using Maomi.MQ.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
@@ -89,9 +88,9 @@ public sealed class PublisherDiagnostics : IPublisherDiagnostics
             _messageCount.Add(1, tags);
         }
 
-        if (activity != null && Listener.IsEnabled())
+        if (activity != null)
         {
-            Listener.Write(DiagnosticName.Event.PublisherStart, messageHeader);
+            DiagnosticEvents.Write(Listener, DiagnosticName.Event.PublisherStart, messageHeader);
         }
 
         return activity;
@@ -110,12 +109,9 @@ public sealed class PublisherDiagnostics : IPublisherDiagnostics
             activity.SetStatus(ActivityStatusCode.Ok);
         }
 
+        // Stop restores the parent Activity. Notify enrichers while the current publish is active.
+        DiagnosticEvents.Write(Listener, DiagnosticName.Event.PublisherStop, messageHeader);
         activity.Stop();
-
-        if (Listener.IsEnabled())
-        {
-            Listener.Write(DiagnosticName.Event.PublisherStop, messageHeader);
-        }
     }
 
     /// <inheritdoc />
@@ -150,7 +146,7 @@ public sealed class PublisherDiagnostics : IPublisherDiagnostics
 #endif
         activity.SetStatus(ActivityStatusCode.Error);
 
-        Listener.Write(DiagnosticName.Event.PublisherExecption, exception);
+        DiagnosticEvents.Write(Listener, DiagnosticName.Event.PublisherExecption, exception);
     }
 
     /// <inheritdoc />

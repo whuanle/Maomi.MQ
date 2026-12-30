@@ -1,0 +1,28 @@
+# Merge with tests/infrastructure/cluster/kafka.yaml under a unique project name.
+services:
+  stream:
+    image: apachepulsar/pulsar:4.0.15@sha256:114e7dce01eddd86dd0bbff3f6cabda729be804bbe72952a0aa9458388c6c048
+    command: [bin/pulsar, standalone, --advertised-address=stream, --no-functions-worker, --no-stream-storage]
+    environment:
+      PULSAR_MEM: -Xms256m -Xmx896m -XX:MaxDirectMemorySize=640m -XX:ActiveProcessorCount=2
+    cpus: 2
+    mem_limit: 2700m
+    memswap_limit: 2700m
+    healthcheck:
+      test: [CMD-SHELL, "curl -fsS --max-time 6 http://localhost:8080/admin/v2/brokers/health"]
+      interval: 10s
+      timeout: 7s
+      retries: 12
+
+  runner:
+    image: mcr.microsoft.com/dotnet/aspnet:10.0@sha256:55e37c7795bfaf6b9cc5d77c155811d9569f529d86e20647704bc1d7dd9741d4
+    profiles: [run]
+    volumes: ["./client:/app:ro"]
+    environment:
+      MAOMI_KAFKA_BOOTSTRAP_SERVERS: k1:9092,k2:9092,k3:9092
+      MAOMI_PULSAR_URL: pulsar://stream:6650
+      MAOMI_PULSAR_ADMIN_URL: http://stream:8080
+    entrypoint: ["dotnet", "/app/Maomi.MQ.Workloads.dll"]
+    cpus: 3
+    mem_limit: 1536m
+    memswap_limit: 1536m

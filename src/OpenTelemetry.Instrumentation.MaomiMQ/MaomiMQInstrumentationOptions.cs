@@ -16,12 +16,17 @@ namespace OpenTelemetry.Instrumentation.MaomiMQ;
 public class MaomiMQInstrumentationOptions
 {
     /// <summary>
-    /// Source names.
+    /// Built-in activity sources to collect. Defaults to all supported systems.
+    /// </summary>
+    public MaomiMQSystems Systems { get; set; } = MaomiMQSystems.All;
+
+    /// <summary>
+    /// Additional activity source names, independent of <see cref="Systems"/>.
     /// </summary>
     public List<string> Sources { get; set; } = new List<string>();
 
     /// <summary>
-    /// Gets or sets an action to enrich an Activity.
+    /// Gets or sets an action to enrich a RabbitMQ activity from its DiagnosticListener event.
     /// </summary>
     /// <remarks>
     /// <para><see cref="Activity"/>: the activity being enriched.</para>
@@ -32,7 +37,8 @@ public class MaomiMQInstrumentationOptions
     public Action<Activity, string, object>? Enrich { get; set; }
 
     /// <summary>
-    /// Gets or sets a value indicating whether the exception will be recorded as ActivityEvent or not.
+    /// Enables recording exception payloads from RabbitMQ DiagnosticListener events.
+    /// Providers may also record exceptions directly on their own activities.
     /// </summary>
     /// <remarks>
     /// https://github.com/open-telemetry/opentelemetry-specification/blob/main/specification/trace/semantic_conventions/exceptions.md.

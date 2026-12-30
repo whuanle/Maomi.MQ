@@ -1,0 +1,35 @@
+name: maomi-mq-it
+services:
+  pulsar:
+    image: apachepulsar/pulsar:4.0.15@sha256:114e7dce01eddd86dd0bbff3f6cabda729be804bbe72952a0aa9458388c6c048
+    command:
+      - bin/pulsar
+      - standalone
+      - --advertised-address=127.0.0.1
+      - --no-functions-worker
+      - --no-stream-storage
+    environment:
+      PULSAR_MEM: "-Xms256m -Xmx1024m -XX:MaxDirectMemorySize=768m -XX:ActiveProcessorCount=2"
+    ports:
+      - "127.0.0.1:6650:6650"
+      - "127.0.0.1:18081:8080"
+    volumes:
+      - data:/pulsar/data
+    mem_limit: 4g
+    memswap_limit: 4g
+    cpus: 2
+    restart: "no"
+    stop_grace_period: 45s
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS --max-time 8 http://127.0.0.1:8080/admin/v2/brokers/health >/dev/null"]
+      interval: 30s
+      timeout: 10s
+      start_period: 90s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+volumes:
+  data:

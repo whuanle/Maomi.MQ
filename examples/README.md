@@ -28,7 +28,19 @@ This folder contains the rebuilt sample projects for `Maomi.MQ`.
   - `QueueNo` selects target queue (1=json, 2=protobuf-net, 3=messagepack, 4=raw-binary).
   - Sends 1,000,000 messages in a loop by default.
 
-## Run
+- [09-Kafka](09-Kafka/Maomi.MQ.Examples.Kafka.Worker/Program.cs) sends 300 log records and consumes batches across partitions. Set `MAOMI_KAFKA_BOOTSTRAP_SERVERS` and `MAOMI_KAFKA_TOPIC` to an existing test topic.
+- [10-Pulsar](10-Pulsar/Program.cs) sends three state changes per order for four orders. Four KeyShared workers preserve per-key processing order and acknowledge each delivery. Set `MAOMI_PULSAR_URL` and `MAOMI_PULSAR_TOPIC` for a test instance.
+
+## Run a streaming worker
+
+Run one command with its corresponding broker available. Each worker keeps consuming until Ctrl+C.
+
+```powershell
+dotnet run --project examples/09-Kafka/Maomi.MQ.Examples.Kafka.Worker -f net10.0
+dotnet run --project examples/10-Pulsar -f net10.0
+```
+
+## Run the RabbitMQ examples
 
 1. Ensure RabbitMQ is available.
 2. Set env var (optional): `RABBITMQ=127.0.0.1`

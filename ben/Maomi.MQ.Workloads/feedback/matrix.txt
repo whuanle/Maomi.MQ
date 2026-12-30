@@ -1,0 +1,30 @@
+kguardoff-0 cdc --count 196608 --seed 12345 --concurrency 8 --phase-ms 12 --batch 512 --batch-kib 1024 --adaptive 1 --target-ms 6 --interval-ms 250 --feedback 0
+kguardon-0 cdc --count 196608 --seed 12345 --concurrency 8 --phase-ms 12 --batch 512 --batch-kib 1024 --adaptive 1 --target-ms 6 --interval-ms 250 --feedback 1
+pguardon-0 jobs --count 18000 --seed 12345 --phase-ms 3 --concurrency 8 --adaptive 1 --target-ms 1 --interval-ms 150 --feedback 1
+pguardoff-0 jobs --count 18000 --seed 12345 --phase-ms 3 --concurrency 8 --adaptive 1 --target-ms 1 --interval-ms 150 --feedback 0
+kcpuoff-0 cdc --count 245760 --seed 12345 --concurrency 8 --phase-ms 0 --batch 512 --batch-kib 1024 --adaptive 1 --interval-ms 250 --cpu-workers 3 --feedback 0
+kcpuon-0 cdc --count 245760 --seed 12345 --concurrency 8 --phase-ms 0 --batch 512 --batch-kib 1024 --adaptive 1 --interval-ms 250 --cpu-workers 3 --feedback 1
+plighton-0 jobs --count 60000 --seed 12345 --concurrency 8 --adaptive 1 --interval-ms 250 --phase-ms 1 --feedback 1
+plightoff-0 jobs --count 60000 --seed 12345 --concurrency 8 --adaptive 1 --interval-ms 250 --phase-ms 1 --feedback 0
+pguardoff-1 jobs --count 18000 --seed 12346 --phase-ms 3 --concurrency 8 --adaptive 1 --target-ms 1 --interval-ms 150 --feedback 0
+pguardon-1 jobs --count 18000 --seed 12346 --phase-ms 3 --concurrency 8 --adaptive 1 --target-ms 1 --interval-ms 150 --feedback 1
+kcpuon-1 cdc --count 245760 --seed 12346 --concurrency 8 --phase-ms 0 --batch 512 --batch-kib 1024 --adaptive 1 --interval-ms 250 --cpu-workers 3 --feedback 1
+kcpuoff-1 cdc --count 245760 --seed 12346 --concurrency 8 --phase-ms 0 --batch 512 --batch-kib 1024 --adaptive 1 --interval-ms 250 --cpu-workers 3 --feedback 0
+plightoff-1 jobs --count 60000 --seed 12346 --concurrency 8 --adaptive 1 --interval-ms 250 --phase-ms 1 --feedback 0
+plighton-1 jobs --count 60000 --seed 12346 --concurrency 8 --adaptive 1 --interval-ms 250 --phase-ms 1 --feedback 1
+kguardon-1 cdc --count 196608 --seed 12346 --concurrency 8 --phase-ms 12 --batch 512 --batch-kib 1024 --adaptive 1 --target-ms 6 --interval-ms 250 --feedback 1
+kguardoff-1 cdc --count 196608 --seed 12346 --concurrency 8 --phase-ms 12 --batch 512 --batch-kib 1024 --adaptive 1 --target-ms 6 --interval-ms 250 --feedback 0
+kcpuoff-2 cdc --count 245760 --seed 12347 --concurrency 8 --phase-ms 0 --batch 512 --batch-kib 1024 --adaptive 1 --interval-ms 250 --cpu-workers 3 --feedback 0
+kcpuon-2 cdc --count 245760 --seed 12347 --concurrency 8 --phase-ms 0 --batch 512 --batch-kib 1024 --adaptive 1 --interval-ms 250 --cpu-workers 3 --feedback 1
+plighton-2 jobs --count 60000 --seed 12347 --concurrency 8 --adaptive 1 --interval-ms 250 --phase-ms 1 --feedback 1
+plightoff-2 jobs --count 60000 --seed 12347 --concurrency 8 --adaptive 1 --interval-ms 250 --phase-ms 1 --feedback 0
+kguardoff-2 cdc --count 196608 --seed 12347 --concurrency 8 --phase-ms 12 --batch 512 --batch-kib 1024 --adaptive 1 --target-ms 6 --interval-ms 250 --feedback 0
+kguardon-2 cdc --count 196608 --seed 12347 --concurrency 8 --phase-ms 12 --batch 512 --batch-kib 1024 --adaptive 1 --target-ms 6 --interval-ms 250 --feedback 1
+pguardon-2 jobs --count 18000 --seed 12347 --phase-ms 3 --concurrency 8 --adaptive 1 --target-ms 1 --interval-ms 150 --feedback 1
+pguardoff-2 jobs --count 18000 --seed 12347 --phase-ms 3 --concurrency 8 --adaptive 1 --target-ms 1 --interval-ms 150 --feedback 0
+kretryoff-0 cdc --count 196608 --seed 12345 --concurrency 8 --phase-ms 12 --batch 512 --batch-kib 1024 --adaptive 1 --target-ms 6 --interval-ms 250 --feedback 0
+kretryon-0 cdc --count 196608 --seed 12345 --concurrency 8 --phase-ms 12 --batch 512 --batch-kib 1024 --adaptive 1 --target-ms 6 --interval-ms 250 --feedback 1
+kretryon-1 cdc --count 196608 --seed 12346 --concurrency 8 --phase-ms 12 --batch 512 --batch-kib 1024 --adaptive 1 --target-ms 6 --interval-ms 250 --feedback 1
+kretryoff-1 cdc --count 196608 --seed 12346 --concurrency 8 --phase-ms 12 --batch 512 --batch-kib 1024 --adaptive 1 --target-ms 6 --interval-ms 250 --feedback 0
+kretryoff-2 cdc --count 196608 --seed 12347 --concurrency 8 --phase-ms 12 --batch 512 --batch-kib 1024 --adaptive 1 --target-ms 6 --interval-ms 250 --feedback 0
+kretryon-2 cdc --count 196608 --seed 12347 --concurrency 8 --phase-ms 12 --batch 512 --batch-kib 1024 --adaptive 1 --target-ms 6 --interval-ms 250 --feedback 1

@@ -1,0 +1,5 @@
+<Project>
+  <PropertyGroup>
+    <MaomiMqCoreForwardsPrimitives>true</MaomiMqCoreForwardsPrimitives>
+  </PropertyGroup>
+</Project>

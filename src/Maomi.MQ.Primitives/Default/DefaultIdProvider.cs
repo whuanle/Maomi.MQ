@@ -1,4 +1,4 @@
-﻿// <copyright file="DefaultIdFactory.cs" company="Maomi">
+// <copyright file="DefaultIdProvider.cs" company="Maomi">
 // Copyright (c) Maomi. All rights reserved.
 // Licensed under the MIT license. See LICENSE file in the project root for full license information.
 // Github link: https://github.com/whuanle/Maomi.MQ
@@ -47,17 +47,14 @@ public class DefaultIdProvider : IIdProvider
     /// <summary>
     /// Gets the process default shared by Core and RabbitMQ when no worker ID is specified.
     /// </summary>
-    internal static ushort DefaultWorkId { get; } = (ushort)Random.Shared.Next(MaxWorkId + 1);
-
-    /// <inheritdoc />
-    public long NextId() => _generator.NewLong();
+    public static ushort DefaultWorkId { get; } = (ushort)Random.Shared.Next(MaxWorkId + 1);
 
     /// <summary>
     /// Validates the worker ID before converting it to the generator's input type.
     /// </summary>
     /// <param name="workId">Configured worker ID.</param>
     /// <returns>The validated six-bit worker ID.</returns>
-    internal static ushort ValidateWorkId(int workId)
+    public static ushort ValidateWorkId(int workId)
     {
         if (workId is < 0 or > MaxWorkId)
         {
@@ -66,4 +63,7 @@ public class DefaultIdProvider : IIdProvider
 
         return (ushort)workId;
     }
+
+    /// <inheritdoc />
+    public long NextId() => _generator.NewLong();
 }

@@ -1,0 +1,4 @@
+*.sh text eol=lf
+matrix.txt text eol=lf
+*.ndjson text eol=lf
+*.csv text eol=lf

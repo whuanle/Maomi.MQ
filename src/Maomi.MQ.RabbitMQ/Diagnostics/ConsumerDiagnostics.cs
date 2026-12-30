@@ -60,7 +60,7 @@ public sealed class ConsumerDiagnostics : IConsumerDiagnostics
     {
         // Prefer the client delivery span. When only Maomi is instrumented, read the
         // publisher context from this delivery instead of keeping it on the consumer.
-        var parent = Activity.Current == null && ActivitySource.HasListeners()
+        var parent = ActivitySource.HasListeners() && Activity.Current?.Source.Name != RabbitMQActivitySource.SubscriberSourceName
             ? RabbitMQActivitySource.ContextExtractor(eventArgs.BasicProperties)
             : default;
         var activity = ActivitySource.StartActivity(DiagnosticName.ActivitySource.Consumer, ActivityKind.Consumer, parent);
@@ -88,10 +88,7 @@ public sealed class ConsumerDiagnostics : IConsumerDiagnostics
         activity.SetTag("messaging.app_id", messageHeader.AppId);
         activity.SetTag("messaging.rabbitmq.queue", consumerOptions.Queue);
 
-        if (Listener.IsEnabled())
-        {
-            Listener.Write(DiagnosticName.Event.ConsumerStart, messageHeader);
-        }
+        DiagnosticEvents.Write(Listener, DiagnosticName.Event.ConsumerStart, messageHeader);
 
         return activity;
     }
@@ -104,10 +101,7 @@ public sealed class ConsumerDiagnostics : IConsumerDiagnostics
             return;
         }
 
-        if (Listener.IsEnabled())
-        {
-            Listener.Write(DiagnosticName.Event.ConsumerStop, messageHeader);
-        }
+        DiagnosticEvents.Write(Listener, DiagnosticName.Event.ConsumerStop, messageHeader);
 
         activity.Stop();
     }
@@ -123,10 +117,7 @@ public sealed class ConsumerDiagnostics : IConsumerDiagnostics
         activity.AddException(exception);
         activity.SetStatus(ActivityStatusCode.Error);
 
-        if (Listener.IsEnabled())
-        {
-            Listener.Write(DiagnosticName.Event.ConsumerExecption, messageHeader);
-        }
+        DiagnosticEvents.Write(Listener, DiagnosticName.Event.ConsumerExecption, messageHeader);
     }
 
     /// <inheritdoc />

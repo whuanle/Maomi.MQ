@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>Kafka producers, bounded partition workers and batched offset management for .NET.</Description>
+    <PackageReleaseNotes>Kafka-native key/value pairs, delivery reports, consumer groups and batch processing.</PackageReleaseNotes>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Confluent.Kafka" />
+    <PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
+    <Compile Include="..\Shared\Diagnostics\MqTelemetryNames.cs" Link="Diagnostics\MqTelemetryNames.cs" />
+    <Compile Include="..\Shared\Tuning\AdaptiveHillClimber.cs" Link="Tuning\AdaptiveHillClimber.cs" />
+    <Compile Include="..\Shared\Tuning\ResourceFeedback.cs" Link="Tuning\ResourceFeedback.cs" />
+    <InternalsVisibleTo Include="Maomi.MQ.Kafka.UnitTests" />
+  </ItemGroup>
+</Project>

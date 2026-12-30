@@ -1,0 +1,97 @@
+x-image: &image
+  image: apachepulsar/pulsar:4.0.15@sha256:114e7dce01eddd86dd0bbff3f6cabda729be804bbe72952a0aa9458388c6c048
+  cpus: 1.5
+  mem_limit: 1280m
+  memswap_limit: 1280m
+  restart: "no"
+
+x-bookie: &bookie
+  <<: *image
+  environment: &bookie-env
+    BOOKIE_MEM: -Xms128m -Xmx384m -XX:MaxDirectMemorySize=256m -XX:ActiveProcessorCount=2
+    zkServers: zookeeper:2181
+    metadataServiceUri: zk+hierarchical://zookeeper:2181/ledgers
+    journalDirectory: data/bookkeeper/journal
+    ledgerDirectories: data/bookkeeper/ledgers
+  command: ["bash", "-ec", "bin/apply-config-from-env.py conf/bookkeeper.conf && exec bin/bookkeeper bookie"]
+  depends_on:
+    init: {condition: service_completed_successfully}
+  healthcheck:
+    test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/localhost/3181'"]
+    interval: 5s
+    retries: 16
+
+x-broker: &broker
+  <<: *image
+  depends_on:
+    b1: {condition: service_healthy}
+    b2: {condition: service_healthy}
+  command: ["bash", "-ec", "bin/apply-config-from-env.py conf/broker.conf && exec bin/pulsar broker"]
+  environment: &broker-env
+    PULSAR_MEM: -Xms192m -Xmx480m -XX:MaxDirectMemorySize=320m -XX:ActiveProcessorCount=2
+    clusterName: lab
+    metadataStoreUrl: zk:zookeeper:2181
+    configurationMetadataStoreUrl: zk:zookeeper:2181
+    metadataStoreSessionTimeoutMillis: 10000
+    bookkeeperMetadataServiceUri: zk+hierarchical://zookeeper:2181/ledgers
+    managedLedgerDefaultEnsembleSize: 2
+    managedLedgerDefaultWriteQuorum: 2
+    managedLedgerDefaultAckQuorum: 2
+    loadBalancerSheddingEnabled: "false"
+  healthcheck:
+    test: ["CMD-SHELL", "curl -fsS --max-time 6 http://localhost:8080/admin/v2/brokers/health"]
+    interval: 10s
+    timeout: 7s
+    retries: 12
+
+services:
+  zookeeper:
+    <<: *image
+    environment:
+      PULSAR_MEM: -Xms96m -Xmx256m -XX:MaxDirectMemorySize=128m -XX:ActiveProcessorCount=2
+    command: ["bin/pulsar", "zookeeper"]
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/localhost/2181'"]
+      interval: 4s
+      retries: 15
+  init:
+    <<: *image
+    environment:
+      PULSAR_MEM: -Xms96m -Xmx256m -XX:ActiveProcessorCount=2
+    depends_on:
+      zookeeper: {condition: service_healthy}
+    command: >-
+      bin/pulsar initialize-cluster-metadata --cluster lab --zookeeper zookeeper:2181
+      --configuration-store zookeeper:2181 --web-service-url http://p1:8080
+      --broker-service-url pulsar://p1:6650
+  b1:
+    <<: *bookie
+    environment:
+      <<: *bookie-env
+      advertisedAddress: b1
+  b2:
+    <<: *bookie
+    environment:
+      <<: *bookie-env
+      advertisedAddress: b2
+  p1:
+    <<: *broker
+    environment:
+      <<: *broker-env
+      advertisedAddress: p1
+  p2:
+    <<: *broker
+    environment:
+      <<: *broker-env
+      advertisedAddress: p2
+  probe:
+    image: mcr.microsoft.com/dotnet/aspnet:10.0
+    profiles: [test]
+    volumes: ["./publish:/app:ro"]
+    command: ["dotnet", "/app/Probe.dll", "pulsar"]
+    cpus: 2
+    mem_limit: 768m
+
+networks:
+  default:
+    internal: true

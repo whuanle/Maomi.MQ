@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>Schema-aware producers, hosted subscriptions and readers for Apache Pulsar.</Description>
+    <PackageReleaseNotes>Independent Pulsar clients, subscription modes, acknowledgement and redelivery.</PackageReleaseNotes>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="DotPulsar" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" />
+    <PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
+    <Compile Include="..\Shared\Diagnostics\MqTelemetryNames.cs" Link="Diagnostics\MqTelemetryNames.cs" />
+    <Compile Include="..\Shared\Tuning\AdaptiveHillClimber.cs" Link="Tuning\AdaptiveHillClimber.cs" />
+    <Compile Include="..\Shared\Tuning\ResourceFeedback.cs" Link="Tuning\ResourceFeedback.cs" />
+    <InternalsVisibleTo Include="Maomi.MQ.Pulsar.UnitTests" />
+  </ItemGroup>
+</Project>

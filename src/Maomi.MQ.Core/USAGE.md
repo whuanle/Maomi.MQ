@@ -2,14 +2,18 @@
 
 > 本地资料不足时，查阅完整在线文档：https://docs.whuanle.cn/zh/maomi_mq
 
-`Maomi.MQ.Core` 是 Maomi.MQ 的基础核心包，只提供消息处理、消息序列化等抽象和基础类型；它没有可独立使用的 RabbitMQ 发布、消费等业务功能。普通应用不要单独安装或直接使用 Core，请安装 `Maomi.MQ.RabbitMQ`，该包会自动依赖 Core 并提供 RabbitMQ 集成。
+`Maomi.MQ.Core` 是 RabbitMQ 的基础包，保留消费契约、重试策略、诊断和原有注册入口。Kafka 和 Pulsar 各有独立 API，均不依赖此包。
+
+## 升级序列化器与 ID 生成器
+
+`IMessageSerializer`、`DefaultJsonMessageSerializer`、`IIdProvider` 和 `DefaultIdProvider` 的定义已移入 `Maomi.MQ.Primitives`。Core 传递引用该包并转发这四个类型，原命名空间不变。使用新版 `Maomi.MQ.Message.*` 的 RabbitMQ 应用需同步升级 Core。若构建出现 `MAOMIMQ001`，请检查直接引用、锁文件及 Core 的 buildTransitive 资产。仅添加 Kafka 或 Pulsar 无此要求。
 
 ## 功能清单
 
 - 定义消费者处理契约：`IConsumer<TMessage>`、`IBasicMessageHandler<TMessage>`。
 - 定义消息元数据：`MessageHeader`，承载消息 ID、时间戳、ContentType、消息类型、来源应用及路由信息。
-- 定义序列化扩展契约：`IMessageSerializer`，支持验证类型、序列化和反序列化消息。
-- 提供 ID 生成和重试策略的基础接口及默认实现，供上层 RabbitMQ 集成使用或替换。
+- 通过 Primitives 提供 `IMessageSerializer`，支持验证类型、序列化和反序列化消息。
+- 提供 ID 生成和重试策略的基础接口及默认实现，供 RabbitMQ 使用或替换。
 - 提供消息诊断名称等基础类型，供运行时和 OpenTelemetry 扩展集成。
 - 不包含 RabbitMQ 连接管理、exchange/queue 声明、消息发布、消费者托管、死信队列等功能。
 

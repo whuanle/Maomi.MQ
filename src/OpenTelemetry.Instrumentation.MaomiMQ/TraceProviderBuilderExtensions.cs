@@ -4,82 +4,109 @@
 // Github link: https://github.com/whuanle/Maomi.MQ
 // </copyright>
 
+using Maomi.MQ.Diagnostics;
 using OpenTelemetry.Instrumentation.MaomiMQ;
 using OpenTelemetry.Metrics;
-using System;
 
 // ReSharper disable once CheckNamespace
 namespace OpenTelemetry.Trace;
 
-/// <summary>
-/// Extension methods to simplify registering of dependency instrumentation.
-/// </summary>
+/// <summary>Registers Maomi.MQ telemetry by source name without loading any messaging client.</summary>
 public static class TraceProviderBuilderExtensions
 {
-    /// <summary>
-    /// Enables the Maomi.MQ automatic data collection for Maomi.MQ.
-    /// </summary>
-    /// <param name="builder"><see cref="TraceProviderBuilderExtensions"/> being configured.</param>
-    /// <returns>The instance of <see cref="TraceProviderBuilderExtensions"/> to chain the calls.</returns>
+    /// <summary>Collects traces for all supported messaging systems.</summary>
+    /// <param name="builder">The tracing pipeline to configure.</param>
+    /// <returns>The configured builder.</returns>
     public static TracerProviderBuilder AddMaomiMQInstrumentation(
         this TracerProviderBuilder builder) => AddMaomiMQInstrumentation(builder, configure: null);
 
-    /// <summary>
-    /// Enables the  Maomi.MQ automatic data collection for Maomi.MQ.
-    /// </summary>
-    /// <param name="builder"><see cref="TraceProviderBuilderExtensions"/> being configured.</param>
-    /// <param name="configure">Maomi.MQ configuration options.</param>
-    /// <returns>The instance of <see cref="TraceProviderBuilderExtensions"/> to chain the calls.</returns>
+    /// <summary>Collects traces from the selected messaging systems and any additional sources.</summary>
+    /// <param name="builder">The tracing pipeline to configure.</param>
+    /// <param name="configure">Selects sources and optional RabbitMQ enrichment.</param>
+    /// <returns>The configured builder.</returns>
     public static TracerProviderBuilder AddMaomiMQInstrumentation(
         this TracerProviderBuilder builder,
         Action<MaomiMQInstrumentationOptions>? configure)
     {
         ArgumentNullException.ThrowIfNull(builder);
-
         var options = new MaomiMQInstrumentationOptions();
         configure?.Invoke(options);
+        ValidateSystems(options.Systems);
 
-        builder.AddInstrumentation(() => new MaomiMQInstrumentation(options));
-
-        builder.AddSource(Maomi.MQ.Diagnostics.DiagnosticName.MaomiMQ);
-        builder.AddSource(Maomi.MQ.Diagnostics.DiagnosticName.EventBus);
-        builder.AddSource(Maomi.MQ.Diagnostics.DiagnosticName.Publisher);
-        builder.AddSource(Maomi.MQ.Diagnostics.DiagnosticName.Consumer);
-        builder.AddSource(Maomi.MQ.Diagnostics.DiagnosticName.ActivitySource.Publisher);
-        builder.AddSource(Maomi.MQ.Diagnostics.DiagnosticName.ActivitySource.Consumer);
-        builder.AddSource(Maomi.MQ.Diagnostics.DiagnosticName.ActivitySource.Execute);
-        builder.AddSource(Maomi.MQ.Diagnostics.DiagnosticName.ActivitySource.Retry);
-        builder.AddSource(Maomi.MQ.Diagnostics.DiagnosticName.ActivitySource.Fallback);
-        builder.AddSource(Maomi.MQ.Diagnostics.DiagnosticName.ActivitySource.EventBusExecute);
-
-        foreach (var item in options.Sources)
+        if (options.Systems.HasFlag(MaomiMQSystems.RabbitMQ))
         {
-            builder.AddSource(item);
+            builder.AddSource(
+                MqTelemetryNames.MaomiMQ,
+                MqTelemetryNames.EventBus,
+                MqTelemetryNames.Publisher,
+                MqTelemetryNames.Consumer,
+                MqTelemetryNames.Execute,
+                MqTelemetryNames.Retry,
+                MqTelemetryNames.Fallback,
+                MqTelemetryNames.EventBusExecute);
+
+            if (options.Enrich != null || options.RecordException)
+            {
+                builder.AddInstrumentation(() => new MaomiMQInstrumentation(options));
+            }
+        }
+
+        if (options.Systems.HasFlag(MaomiMQSystems.Kafka))
+        {
+            builder.AddSource(MqTelemetryNames.Kafka);
+        }
+
+        if (options.Systems.HasFlag(MaomiMQSystems.Pulsar))
+        {
+            builder.AddSource(MqTelemetryNames.Pulsar);
+        }
+
+        foreach (var source in options.Sources)
+        {
+            builder.AddSource(source);
         }
 
         return builder;
     }
 
-    /// <summary>
-    /// Enables the Maomi.MQ automatic data collection for Maomi.MQ.
-    /// </summary>
-    /// <param name="builder"></param>
-    /// <returns>The instance of <see cref="MeterProviderBuilder"/> to chain the calls.</returns>
+    /// <summary>Collects metrics for all supported messaging systems.</summary>
+    /// <param name="builder">The metrics pipeline to configure.</param>
+    /// <returns>The configured builder.</returns>
     public static MeterProviderBuilder AddMaomiMQInstrumentation(this MeterProviderBuilder builder)
+        => builder.AddMaomiMQInstrumentation(MaomiMQSystems.All);
+
+    /// <summary>Collects metrics from the selected messaging systems.</summary>
+    /// <param name="builder">The metrics pipeline to configure.</param>
+    /// <param name="systems">A combination of messaging systems to collect.</param>
+    /// <returns>The configured builder.</returns>
+    public static MeterProviderBuilder AddMaomiMQInstrumentation(this MeterProviderBuilder builder, MaomiMQSystems systems)
     {
         ArgumentNullException.ThrowIfNull(builder);
-        return builder.ConfigureMeters();
+        ValidateSystems(systems);
+
+        if (systems.HasFlag(MaomiMQSystems.RabbitMQ))
+        {
+            builder.AddMeter(MqTelemetryNames.Publisher, MqTelemetryNames.Consumer);
+        }
+
+        if (systems.HasFlag(MaomiMQSystems.Kafka))
+        {
+            builder.AddMeter(MqTelemetryNames.Kafka);
+        }
+
+        if (systems.HasFlag(MaomiMQSystems.Pulsar))
+        {
+            builder.AddMeter(MqTelemetryNames.Pulsar);
+        }
+
+        return builder;
     }
 
-    /// <summary>
-    /// Configure meters.
-    /// </summary>
-    /// <param name="builder"></param>
-    /// <returns>The instance of <see cref="MeterProviderBuilder"/> to chain the calls.</returns>
-    internal static MeterProviderBuilder ConfigureMeters(this MeterProviderBuilder builder)
+    private static void ValidateSystems(MaomiMQSystems systems)
     {
-        return builder
-            .AddMeter("Maomi.MQ.Publisher")
-            .AddMeter("Maomi.MQ.Consumer");
+        if ((systems & ~MaomiMQSystems.All) != 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(systems), systems, "Unknown Maomi.MQ system.");
+        }
     }
 }

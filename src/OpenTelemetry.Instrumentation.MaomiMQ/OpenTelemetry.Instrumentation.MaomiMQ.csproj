@@ -1,7 +1,9 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
 	<PropertyGroup>
-		<PackageTags>$(PackageTags);distributed-tracing</PackageTags>
+		<PackageTags>$(PackageTags);distributed-tracing;metrics;opentelemetry;rabbitmq;kafka;pulsar</PackageTags>
+		<Description>OpenTelemetry trace and metric subscriptions for Maomi.MQ RabbitMQ, Kafka and Pulsar.</Description>
+		<PackageReleaseNotes>Supports all three messaging libraries without requiring a broker client or Maomi.MQ.Core.</PackageReleaseNotes>
 		<AssemblyName>Maomi.MQ.Instrumentation</AssemblyName>
 		<PackageIcon>opentelemetry-icon-color.png</PackageIcon>
 	</PropertyGroup>
@@ -20,9 +22,6 @@
 
 	<ItemGroup>
 		<Compile Remove="Shared/**/*.cs" />
-	</ItemGroup>
-
-	<ItemGroup>
-		<ProjectReference Include="..\Maomi.MQ.Core\Maomi.MQ.Core.csproj" />
+		<Compile Include="..\Shared\Diagnostics\MqTelemetryNames.cs" Link="Diagnostics\MqTelemetryNames.cs" />
 	</ItemGroup>
 </Project>

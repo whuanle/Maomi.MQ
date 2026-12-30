@@ -1,16 +1,14 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
-	<PropertyGroup>
-
-	</PropertyGroup>
-	
 	<ItemGroup>
+		<None Include="buildTransitive\Maomi.MQ.Core.props" Pack="true" PackagePath="buildTransitive" />
 		<InternalsVisibleTo Include="Maomi.MQ.RabbitMQ" />
 		<PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" />
 		<PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" />
 		<PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
 		<PackageReference Include="Paramore.Fences" />
-		<PackageReference Include="Yitter.IdGenerator" />
+		<ProjectReference Include="..\Maomi.MQ.Primitives\Maomi.MQ.Primitives.csproj" />
+		<Compile Include="..\Shared\Diagnostics\MqTelemetryNames.cs" Link="Diagnostics\MqTelemetryNames.cs" />
 	</ItemGroup>
 
 </Project>
