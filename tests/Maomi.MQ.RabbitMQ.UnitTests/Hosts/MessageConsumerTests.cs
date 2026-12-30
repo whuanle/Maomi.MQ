@@ -16,6 +16,111 @@ namespace Maomi.MQ.RabbitMQ.UnitTests.Hosts;
 public class MessageConsumerTests
 {
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SettlementFailureDoesNotRetryBusinessCodeOrSendAnotherSettlement(bool ack)
+    {
+        var provider = CreateServiceProvider(new FixedRetryPolicyFactory(2), [new FakeMessageSerializer("application/json")]);
+        var delivery = CreateEventArgs(ack ? "application/json" : "unknown", new TestMessage());
+        var channel = CreateAckNackChannel();
+        var failure = new IOException("connection lost during settlement");
+        if (ack)
+        {
+            channel.Setup(c => c.BasicAckAsync(1, false, default)).ThrowsAsync(failure);
+        }
+        else
+        {
+            channel.Setup(c => c.BasicNackAsync(1, false, false, default)).ThrowsAsync(failure);
+        }
+
+        var calls = new List<string>();
+        var handler = new DelegateConsumer(
+            (_, _) => { calls.Add("execute"); return Task.CompletedTask; },
+            (_, _, _, _) => { calls.Add("retry"); return Task.CompletedTask; },
+            (_, _, _) => { calls.Add("fallback"); return Task.FromResult(ConsumerState.NackAndNoRequeue); });
+        var consumer = new MessageConsumer<TestMessage>(provider, CreateOptions("orders", true), _ => handler);
+        var error = await Assert.ThrowsAsync<IOException>(() => consumer.ConsumerAsync(channel.Object, delivery));
+
+        Assert.Same(failure, error);
+        Assert.Single(channel.Invocations);
+        Assert.Equal(ack ? "execute" : "fallback", Assert.Single(calls));
+    }
+
+    [Theory]
+    [InlineData("null", typeof(ArgumentNullException))]
+    [InlineData("{invalid", typeof(System.Text.Json.JsonException))]
+    public async Task InvalidJsonGoesDirectlyToFallbackWithoutCreatingRetryPolicy(string body, Type errorType)
+    {
+        var policies = new Mock<IRetryPolicyFactory>(MockBehavior.Strict);
+        var provider = CreateServiceProvider(policies.Object, [new FakeMessageSerializer("application/json")]);
+        var channel = CreateAckNackChannel();
+        var properties = new BasicProperties { MessageId = "bad", ContentType = "APPLICATION/JSON" };
+        var delivery = new BasicDeliverEventArgs("tag", 72, false, "", "orders", properties,
+            System.Text.Encoding.UTF8.GetBytes(body), default);
+        var failures = new List<(string Id, TestMessage? Body, Exception? Error)>();
+        var handler = new DelegateConsumer(
+            (_, _) => throw new InvalidOperationException(),
+            (_, _, _, _) => throw new InvalidOperationException(),
+            (header, message, error) =>
+            {
+                failures.Add((header.Id, message, error));
+                return Task.FromResult(ConsumerState.NackAndNoRequeue);
+            });
+        var consumer = new MessageConsumer<TestMessage>(provider, CreateOptions("orders", true), _ => handler);
+        await consumer.ConsumerAsync(channel.Object, delivery);
+
+        var failure = Assert.Single(failures);
+        Assert.Equal("bad", failure.Id);
+        Assert.Null(failure.Body);
+        Assert.IsAssignableFrom(errorType, failure.Error);
+        policies.VerifyNoOtherCalls();
+        channel.Verify(c => c.BasicNackAsync(72, false, false, default), Times.Once);
+        channel.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task OverlappingDeliveriesSharingOneRetryPolicyKeepIndependentAttemptsAndIds()
+    {
+        var provider = CreateServiceProvider(new FixedRetryPolicyFactory(1), [new FakeMessageSerializer("application/json")]);
+        var channel = CreateAckNackChannel();
+        var firstAttempts = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var arrivals = 0;
+
+        async Task Deliver(int value)
+        {
+            var delivery = CreateEventArgs("application/json", new TestMessage { Value = value }, (ulong)value);
+            var calls = 0;
+            var failures = new List<(string Id, int Value, int Attempt)>();
+            var handler = new DelegateConsumer(async (_, _) =>
+            {
+                if (++calls == 1)
+                {
+                    if (Interlocked.Increment(ref arrivals) == 2)
+                    {
+                        firstAttempts.SetResult();
+                    }
+
+                    await firstAttempts.Task;
+                    throw new IOException();
+                }
+            }, (header, _, count, message) =>
+            {
+                failures.Add((header.Id, message.Value, count));
+                return Task.CompletedTask;
+            }, (_, _, _) => Task.FromResult(ConsumerState.Nack));
+            var consumer = new MessageConsumer<TestMessage>(provider, CreateOptions("orders"), _ => handler);
+            await consumer.ConsumerAsync(channel.Object, delivery);
+            Assert.Equal(2, calls);
+            Assert.Equal((delivery.BasicProperties.MessageId!, value, 1), Assert.Single(failures));
+        }
+
+        await Task.WhenAll(Deliver(1), Deliver(2)).WaitAsync(TimeSpan.FromSeconds(5));
+        channel.Verify(c => c.BasicAckAsync(1, false, default), Times.Once);
+        channel.Verify(c => c.BasicAckAsync(2, false, default), Times.Once);
+        channel.VerifyNoOtherCalls();
+    }
+
+    [Theory]
     [InlineData("application/json", "Application/Json", "APPLICATION/JSON")]
     [InlineData("Application/Json", "application/json", "application/json")]
     [InlineData("application/json", "application/json", "Application/Json")]
@@ -413,7 +518,7 @@ public class MessageConsumerTests
         return channel;
     }
 
-    private static BasicDeliverEventArgs CreateEventArgs(string contentType, TestMessage body)
+    private static BasicDeliverEventArgs CreateEventArgs(string contentType, TestMessage body, ulong deliveryTag = 1)
     {
         var properties = new BasicProperties
         {
@@ -427,7 +532,7 @@ public class MessageConsumerTests
         var payload = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(body);
         return new BasicDeliverEventArgs(
             "ctag",
-            1,
+            deliveryTag,
             false,
             "ex",
             "route",

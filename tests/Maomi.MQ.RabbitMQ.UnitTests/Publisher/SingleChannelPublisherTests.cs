@@ -10,6 +10,59 @@ namespace Maomi.MQ.RabbitMQ.UnitTests.Publisher;
 public class SingleChannelPublisherTests
 {
     [Fact]
+    public async Task ConcurrentFirstPublishesCreateOneChannelAndAttachOneReturnHandler()
+    {
+        var harness = new RabbitMqTestHarness();
+        var channel = harness.CreateAdditionalChannel();
+        var publisher = ActivatorUtilities.CreateInstance<DefaultMessagePublisher>(harness.BuildProvider());
+        using var single = publisher.CreateSingle();
+        var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var tasks = Enumerable.Range(0, 32).Select(async i =>
+        {
+            await start.Task;
+            await single.PublishAsync("ex", $"route-{i}", new DemoMessage());
+        }).ToArray();
+        start.SetResult();
+        await Task.WhenAll(tasks).WaitAsync(TimeSpan.FromSeconds(5));
+
+        harness.ConnectionMock.Verify(c => c.CreateChannelAsync(It.IsAny<CreateChannelOptions?>(), default), Times.Once);
+        channel.VerifyAdd(c => c.BasicReturnAsync += It.IsAny<AsyncEventHandler<BasicReturnEventArgs>>(), Times.Once);
+        var routes = channel.Invocations.Where(i => i.Method.Name == nameof(IChannel.BasicPublishAsync))
+            .Select(i => (string)i.Arguments[1]).Order();
+        Assert.Equal(Enumerable.Range(0, 32).Select(i => $"route-{i}").Order(), routes);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task FailedPublishIsNeverReplayedOrMovedToAnotherChannel(bool cancelled)
+    {
+        var harness = new RabbitMqTestHarness();
+        var channel = harness.CreateAdditionalChannel();
+        using var source = new CancellationTokenSource();
+        if (cancelled)
+        {
+            source.Cancel();
+        }
+
+        Exception failure = cancelled ? new OperationCanceledException(source.Token) : new IOException();
+        channel.Setup(c => c.BasicPublishAsync("ex", "first", true, It.IsAny<BasicProperties>(),
+            It.IsAny<ReadOnlyMemory<byte>>(), source.Token)).ThrowsAsync(failure);
+        var publisher = ActivatorUtilities.CreateInstance<DefaultMessagePublisher>(harness.BuildProvider());
+        using var single = publisher.CreateSingle();
+        var error = await Record.ExceptionAsync(() =>
+            single.PublishAsync("ex", "first", new DemoMessage(), cancellationToken: source.Token));
+        Assert.Same(failure, error);
+        await single.PublishAsync("ex", "second", new DemoMessage());
+
+        var routes = channel.Invocations.Where(i => i.Method.Name == nameof(IChannel.BasicPublishAsync))
+            .Select(i => (string)i.Arguments[1]);
+        Assert.Equal(new[] { "first", "second" }, routes);
+        harness.ConnectionMock.Verify(c => c.CreateChannelAsync(It.IsAny<CreateChannelOptions?>(), default), Times.Once);
+        harness.SharedChannelMock.VerifyNoOtherCalls();
+    }
+
+    [Fact]
     public async Task ExplicitPublishCanRetryFailedInitializationWithoutReplayingFirstMessage()
     {
         var harness = new RabbitMqTestHarness();

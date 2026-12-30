@@ -7,6 +7,43 @@ namespace Maomi.MQ.UnitTests.Default;
 public class DefaultRetryPolicyFactoryTests
 {
     [Fact]
+    public async Task ConcurrentRequestsShareTheCachedTaskOnlyWithinOneQueueAndFactory()
+    {
+        var logger = Mock.Of<ILogger<DefaultRetryPolicyFactory>>();
+        var factory = new DefaultRetryPolicyFactory(logger);
+        var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var requests = Enumerable.Range(0, 32).Select(async id =>
+        {
+            await start.Task;
+            return factory.CreatePolicy("orders", id.ToString());
+        }).ToArray();
+
+        start.SetResult();
+        var results = await Task.WhenAll(requests);
+        Assert.All(results, task => Assert.Same(results[0], task));
+        Assert.NotSame(await results[0], await factory.CreatePolicy("Orders", "0"));
+        Assert.NotSame(await results[0], await new DefaultRetryPolicyFactory(logger).CreatePolicy("orders", "0"));
+    }
+
+    [Fact]
+    public async Task FailureBuildingAPolicyDoesNotPoisonTheQueueCache()
+    {
+        var factory = new FailOnceFactory();
+        await Assert.ThrowsAsync<IOException>(() => factory.CreatePolicy("orders", "1"));
+        var recovered = await factory.CreatePolicy("orders", "2");
+        Assert.Same(recovered, await factory.CreatePolicy("orders", "3"));
+        Assert.Equal(2, factory.Attempts);
+    }
+
+    private sealed class FailOnceFactory() : DefaultRetryPolicyFactory(Mock.Of<ILogger<DefaultRetryPolicyFactory>>())
+    {
+        public int Attempts { get; private set; }
+
+        protected override Paramore.Fences.Retry.AsyncRetryPolicy CreateRetryPolicy(string queue)
+            => ++Attempts == 1 ? throw new IOException() : base.CreateRetryPolicy(queue);
+    }
+
+    [Fact]
     public async Task CreatePolicy_SameQueue_ShouldReusePolicyInstance()
     {
         var logger = new Mock<ILogger<DefaultRetryPolicyFactory>>();

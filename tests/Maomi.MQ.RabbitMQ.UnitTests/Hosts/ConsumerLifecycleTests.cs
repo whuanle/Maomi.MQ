@@ -13,6 +13,118 @@ namespace Maomi.MQ.RabbitMQ.UnitTests.Hosts;
 public class ConsumerLifecycleTests
 {
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task BothSubscriptionOverloadsReserveTheSameQueueBeforeCallingTheBroker(bool proxyFirst)
+    {
+        using var fixture = new Fixture();
+        var pending = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var owned = fixture.AddChannel("proxy", pending.Task);
+        fixture.Shared.Setup(c => c.BasicConsumeAsync("q", false, It.IsAny<string>(), false, false,
+            It.IsAny<IDictionary<string, object?>>(), It.IsAny<IAsyncBasicConsumer>(), default)).Returns(pending.Task);
+        Task<string> Start(bool proxy) => proxy ? fixture.SubscribeAsync()
+            : fixture.Dynamic.ConsumerAsync<IConsumer<string>, string>(fixture.Options);
+
+        var first = Start(proxyFirst);
+        await Assert.ThrowsAsync<ArgumentException>(() => Start(!proxyFirst));
+        fixture.Connection.Verify(c => c.CreateChannelAsync(null, default), proxyFirst ? Times.Once() : Times.Never());
+        fixture.Shared.Verify(c => c.BasicQosAsync(0, 100, false, default), proxyFirst ? Times.Never() : Times.Once());
+        pending.SetResult("first");
+        await fixture.Dynamic.StopConsumerTagAsync(await first);
+        await Start(!proxyFirst);
+        await fixture.Dynamic.StopConsumerAsync("q");
+
+        owned.Verify(c => c.DisposeAsync(), Times.Once);
+        fixture.Shared.Verify(c => c.DisposeAsync(), Times.Never);
+        fixture.Shared.Verify(c => c.Dispose(), Times.Never);
+    }
+
+    [Fact]
+    public async Task DuplicateTagCancelsOnlyNewChannelAndKeepsOriginalRegistration()
+    {
+        using var fixture = new Fixture();
+        var original = fixture.AddChannel("same");
+        await fixture.SubscribeAsync();
+        var conflicting = fixture.AddChannel("same");
+        var other = new ConsumerOptions { Queue = "other", AutoQueueDeclare = AutoQueueDeclare.Disable };
+        Task<string> StartOther() => fixture.Dynamic.ConsumerAsync<string>(other, (_, _) => Task.CompletedTask);
+        await Assert.ThrowsAsync<ArgumentException>(StartOther);
+        conflicting.Verify(c => c.BasicCancelAsync("same", true, default), Times.Once);
+        conflicting.Verify(c => c.DisposeAsync(), Times.Once);
+        original.Verify(c => c.DisposeAsync(), Times.Never);
+
+        fixture.AddChannel("replacement");
+        Assert.Equal("replacement", await StartOther());
+        await fixture.Dynamic.StopConsumerTagAsync("same");
+        original.Verify(c => c.BasicCancelAsync("same", true, default), Times.Once);
+        original.Verify(c => c.DisposeAsync(), Times.Once);
+    }
+
+    [Fact]
+    public async Task FailedChannelCreationReleasesReservationForNextSubscription()
+    {
+        using var fixture = new Fixture();
+        fixture.Connection.Setup(c => c.CreateChannelAsync(null, default)).ThrowsAsync(new IOException());
+        await Assert.ThrowsAsync<IOException>(fixture.SubscribeAsync);
+        fixture.AddChannel("retry");
+        Assert.Equal("retry", await fixture.SubscribeAsync());
+    }
+
+    [Fact]
+    public async Task CancellingOneQueueDoesNotBlockUnrelatedSubscriptionsOrDisposeTwice()
+    {
+        using var fixture = new Fixture();
+        var pending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var first = fixture.AddChannel("one");
+        first.Setup(c => c.BasicCancelAsync("one", true, default)).Returns(pending.Task);
+        await fixture.SubscribeAsync();
+        var stop = fixture.Dynamic.StopConsumerAsync("q");
+        try
+        {
+            Assert.False(stop.IsCompleted);
+            fixture.AddChannel("two");
+            var other = new ConsumerOptions { Queue = "Q", AutoQueueDeclare = AutoQueueDeclare.Disable };
+            Assert.Equal("two", await fixture.Dynamic.ConsumerAsync<string>(other, (_, _) => Task.CompletedTask)
+                .WaitAsync(TimeSpan.FromSeconds(5)));
+            await fixture.Dynamic.StopConsumerAsync("q");
+            first.Verify(c => c.DisposeAsync(), Times.Never);
+        }
+        finally
+        {
+            pending.TrySetResult();
+            await stop.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+
+        first.Verify(c => c.BasicCancelAsync("one", true, default), Times.Once);
+        first.Verify(c => c.DisposeAsync(), Times.Once);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CustomPolicyFactoryKeepsItsCachedPolicyWhenSubscriptionEnds(bool dispose)
+    {
+        using var fixture = new Fixture(s => s.AddSingleton<IRetryPolicyFactory, CustomFactory>());
+        fixture.AddChannel("tag");
+        await fixture.SubscribeAsync();
+        var policies = fixture.Provider.GetRequiredService<IRetryPolicyFactory>();
+        var policy = await policies.CreatePolicy("q", "first");
+        if (dispose)
+        {
+            fixture.Dynamic.Dispose();
+        }
+        else
+        {
+            await fixture.Dynamic.StopConsumerTagAsync("tag");
+        }
+
+        Assert.Same(policy, await policies.CreatePolicy("q", "second"));
+    }
+
+    private sealed class CustomFactory(Microsoft.Extensions.Logging.ILogger<DefaultRetryPolicyFactory> logger)
+        : DefaultRetryPolicyFactory(logger);
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task ProxyStartupAndCancelFailuresReleaseChannelAndPreserveOriginalError(bool cancel)

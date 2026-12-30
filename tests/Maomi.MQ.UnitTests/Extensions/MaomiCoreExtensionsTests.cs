@@ -6,6 +6,32 @@ namespace Maomi.MQ.UnitTests.Extensions;
 
 public class MaomiCoreExtensionsTests
 {
+    [Theory]
+    [InlineData(0)]
+    [InlineData(63)]
+    public void RepeatedRegistrationRetainsExplicitWorkerAndRejectsConflicts(int id)
+    {
+        var services = new ServiceCollection();
+        services.AddMaomiMQCore(null).AddMaomiMQCore((ushort)id).AddMaomiMQCore(null);
+        Assert.Throws<InvalidOperationException>(() => services.AddMaomiMQCore((ushort)(63 - id)));
+
+        using var provider = services.BuildServiceProvider();
+        var generator = Assert.Single(provider.GetServices<IIdProvider>());
+        Assert.Equal((long)id, (generator.NextId() >> 10) & 63);
+    }
+
+    [Fact]
+    public void CoreRegistrationPreservesCustomRetryAndIdProviders()
+    {
+        var ids = Moq.Mock.Of<IIdProvider>();
+        var retries = Moq.Mock.Of<IRetryPolicyFactory>();
+        var services = new ServiceCollection();
+        services.AddSingleton(ids).AddSingleton(retries).AddMaomiMQCore(null);
+        using var provider = services.BuildServiceProvider();
+        Assert.Same(ids, Assert.Single(provider.GetServices<IIdProvider>()));
+        Assert.Same(retries, Assert.Single(provider.GetServices<IRetryPolicyFactory>()));
+    }
+
     [Fact]
     public void AddMaomiMQCore_ShouldRejectWorkerOutsideSixBitRange()
     {
