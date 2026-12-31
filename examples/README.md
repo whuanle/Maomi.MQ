@@ -23,6 +23,9 @@ This folder contains the rebuilt sample projects for `Maomi.MQ`.
 - `07-Transaction/Maomi.MQ.Examples.Transaction.Api`
   - Outbox + inbox barrier sample based on `Maomi.MQ.Transaction`.
   - Includes API controller for manual outbox registration in DB transaction, then publish after commit.
+- `07-Transaction/Maomi.MQ.Examples.Transaction.EFCore.Api`
+  - On `net11.0`, use PostgreSQL with EF Core 11. Set `ConnectionStrings__TransactionPostgres` or `MQ_TRANSACTION_POSTGRES` to your connection string.
+  - On `net9.0`, use MySQL with Pomelo and set `ConnectionStrings__TransactionDb`.
 - `08-LoadTest/Maomi.MQ.Examples.LoadTest.Api`
   - Pressure test API sample with one publish endpoint.
   - `QueueNo` selects target queue (1=json, 2=protobuf-net, 3=messagepack, 4=raw-binary).
@@ -30,6 +33,7 @@ This folder contains the rebuilt sample projects for `Maomi.MQ`.
 
 - [09-Kafka](09-Kafka/Maomi.MQ.Examples.Kafka.Worker/Program.cs) sends 300 log records and consumes batches across partitions. Set `MAOMI_KAFKA_BOOTSTRAP_SERVERS` and `MAOMI_KAFKA_TOPIC` to an existing test topic.
 - [10-Pulsar](10-Pulsar/Program.cs) sends three state changes per order for four orders. Four KeyShared workers preserve per-key processing order and acknowledge each delivery. Set `MAOMI_PULSAR_URL` and `MAOMI_PULSAR_TOPIC` for a test instance.
+- [11-PulsarTransaction](11-PulsarTransaction/Program.cs) commits one PostgreSQL order and its outbox row, consumes the event with KeyShared, and checks the order counter. Set `MAOMI_PULSAR_TX_POSTGRES` to a dedicated writable test database and use a dedicated persistent topic. The sample creates and retains its tables and subscription.
 
 ## Run a streaming worker
 
@@ -38,6 +42,7 @@ Run one command with its corresponding broker available. Each worker keeps consu
 ```powershell
 dotnet run --project examples/09-Kafka/Maomi.MQ.Examples.Kafka.Worker -f net10.0
 dotnet run --project examples/10-Pulsar -f net10.0
+dotnet run --project examples/11-PulsarTransaction -f net10.0
 ```
 
 ## Run the RabbitMQ examples
@@ -53,7 +58,7 @@ dotnet build examples/Maomi.MQ.Examples.sln
 4. Run one sample:
 
 ```bash
-dotnet run --project examples/00-ScenarioHub/Maomi.MQ.Examples.ScenarioHub.Api
+dotnet run -f net11.0 --project examples/00-ScenarioHub/Maomi.MQ.Examples.ScenarioHub.Api
 ```
 
 ## ScenarioHub APIs
@@ -97,5 +102,5 @@ dotnet run --project examples/00-ScenarioHub/Maomi.MQ.Examples.ScenarioHub.Api
 ## Notes
 
 - Sample project names are unified under `Maomi.MQ.Examples.*`.
-- Projects target `net8.0` and rely on central package management.
+- Each sample targets `net11.0` and its original framework. Build with the .NET 11 SDK and select the framework with `-f` when running a sample.
 - Scalar API reference is enabled for API samples in Development environment.

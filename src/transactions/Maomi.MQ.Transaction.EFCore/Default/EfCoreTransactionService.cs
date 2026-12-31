@@ -171,7 +171,7 @@ public sealed class EfCoreTransactionService : IEfCoreTransactionService
         }
         catch
         {
-            if (savepoint != null)
+            if (savepoint != null && transaction.Connection != null)
             {
                 await current!.RollbackToSavepointAsync(savepoint, CancellationToken.None);
                 await current.ReleaseSavepointAsync(savepoint, CancellationToken.None);

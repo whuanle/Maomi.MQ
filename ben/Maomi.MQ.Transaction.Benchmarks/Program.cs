@@ -16,8 +16,8 @@ using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
 
 CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
-if (args.Length < 1 || args[0] is not ("mysql" or "postgres"))
-    throw new ArgumentException("Specify mysql|postgres [orders] [dispatchers] [rounds] [mixed|backlog] [consumers]");
+if (args.Length < 1 || args[0] is not ("mysql" or "postgres" or "sqlserver"))
+    throw new ArgumentException("Specify mysql|postgres|sqlserver [orders] [dispatchers] [rounds] [mixed|backlog] [consumers]");
 
 var provider = args[0];
 int Number(int i, int fallback, int max) =>
@@ -30,7 +30,12 @@ int consumers = Number(5, 12, 64);
 string Env(string key) => Environment.GetEnvironmentVariable(key) ?? throw new ArgumentException($"Missing {key}");
 string cs = Env("MQ_TEST_" + provider.ToUpperInvariant());
 var rabbit = new Uri(Env("MQ_TEST_RABBIT"));
-DbConnection Connect() => provider == "mysql" ? new MySqlConnection(cs) : new NpgsqlConnection(cs);
+DbConnection Connect() => provider switch
+{
+    "mysql" => new MySqlConnection(cs),
+    "sqlserver" => new Microsoft.Data.SqlClient.SqlConnection(cs),
+    _ => new NpgsqlConnection(cs)
+};
 
 for (int round = 0; round <= rounds; round++)
     await RunAsync(round, round == 0 ? Math.Min(orders, 200) : orders);
@@ -51,6 +56,7 @@ async Task RunAsync(int round, int count)
     }, []);
     services.AddMaomiMQTransactionMySql();
     services.AddMaomiMQTransactionPostgres();
+    services.AddMaomiMQTransactionSqlServer();
     services.AddMaomiMQTransaction(o =>
     {
         o.ProviderName = provider;

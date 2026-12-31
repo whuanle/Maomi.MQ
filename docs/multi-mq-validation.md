@@ -35,7 +35,36 @@ dotnet pack Maomi.MQ.sln -c Release -o $feed -p:PackageVersion=$version
 ./tests/Maomi.MQ.Instrumentation.UnitTests/Test-InstrumentationPackage.ps1 -PackagePath "$feed/Maomi.MQ.Instrumentation.$version.nupkg"
 ```
 
-旧版冲突场景应报告 `MAOMIMQ001`，其余八组应构建通过。接入包的每个目标框架只直接引用 `OpenTelemetry.Api`。旧程序集加载与 10 万条模拟数据检查属于额外的一次性验证，上述命令不包含这两项。
+旧版冲突场景应报告 `MAOMIMQ001`，其余十四组应构建通过。KafkaSerialization 和 PulsarSerialization 分别验证按需安装 Protobuf 时不会引入另一套客户端、RabbitMQ 或其他可选编码包。另有四组独立验证 Pulsar 的 Transaction、EF Core、MediatR 和 FastEndpoints 扩展。接入包的每个目标框架只直接引用 `OpenTelemetry.Api`。旧程序集加载与 10 万条模拟数据检查属于额外的一次性验证，上述命令不包含这两项。
+
+## Pulsar 扩展验证
+
+常规测试覆盖 .NET 8 至 11。四个目标框架合计新增事务单元测试 32 项、MediatR 16 项和 FastEndpoints 36 项。单元测试使用模拟客户端，以下集成测试另外验证了从数据库提交、真实 Pulsar 投递到业务处理和确认的完整路径。
+
+下列测试使用 .NET 10 和独立测试库。各数据库项目会主动领取到期消息并清理历史记录，切勿指向已有业务库。设置表中所列的环境变量后执行命令，允许分环境运行，未配置的数据库用例会跳过。
+
+| 环境变量 | 验证内容 | 本次结果 |
+| --- | --- | --- |
+| `MAOMI_PULSAR_TX_POSTGRES`、`MAOMI_PULSAR_TX_MYSQL`、`MAOMI_PULSAR_TX_SQLSERVER` 分别为测试库连接字符串 | PostgreSQL 17、MySQL 8.2、SQL Server LocalDB 分别验证并发抢占、过期租约、事务竞争、重放与清理。发送重试用例使用模拟生产者检查 64 KiB 二进制消息、键和绝对延迟投递时间 | 每库 5 项通过 |
+| `MAOMI_PULSAR_TX_POSTGRES` | EF Core 显式事务、上下文隔离、撤销后重投、保存失败和取消 | 5 项数据库测试及 3 项离线测试通过 |
+| `MAOMI_PULSAR_TX_POSTGRES`、`MAOMI_PULSAR_URL`、`MAOMI_PULSAR_ADMIN_URL` | PostgreSQL 与 Pulsar 4.0.15 端到端测试，需创建临时 schema、触发器和临时主题的权限 | 1 项通过 |
+| 上述两个 Pulsar 地址和任一对应的数据库连接字符串 | [六个订阅的联测](../tests/Maomi.MQ.Pulsar.Transaction.IntegrationTests/AdapterBrokerTests.cs)，覆盖 MediatR 直接命令、直接通知、带元数据的请求及通知、FastEndpoints 命令和事件 | 三种数据库各 1 项通过 |
+| 上述两个 Pulsar 地址和 PostgreSQL 连接字符串 | [EF Core 跨宿主恢复](../tests/Maomi.MQ.Pulsar.Transaction.EFCore.IntegrationTests/EfBrokerTests.cs)，写入端提交后释放，新的服务容器接管投递。首次处理在写入业务变更和下游事件后抛错，重投后只保留一份有效变更和一条下游事件 | 1 项通过 |
+
+端到端测试使用数据库触发器拒绝首次回执更新。后台重新领取过期记录后，同一业务事件得到两个不同的 Pulsar MessageId。Shared 和 KeyShared 各跳过一次重复投递，其中一个处理器还在业务写入后故意抛错。最终业务计数为 2，两个订阅各提交一次，同时核对了 W3C 追踪和去重指标。
+
+每种数据库的处理器联测由两个调度任务竞争发布 12 条 JSON 订单。六个订阅各在第一条订单上回滚一次，随后通过重投完成业务处理。再用相同业务事件 ID 提交一次重复发布。每库验收条件为 12 份不同的 Broker 回执、72 条已提交的业务记录、6 次重复跳过，每个订阅的 `msgBacklog` 和 `unackedMessages` 均归零。测试使用随机主题和临时业务表，结束后清理。该用例验证指定故障条件下的数据库幂等性，不保证外部副作用只执行一次。
+
+2026-12-30 回归按 TRX 用例名去重，共 39 项通过。其中 11 项直接使用 Pulsar、5 项同时使用 Pulsar 和数据库、20 项以真实数据库验证持久化或事务行为、3 项只验证离线参数及生命周期。基础 Pulsar 套件执行一次，两个事务测试项目共 28 项连续执行三轮，合计 95 次均通过。PostgreSQL 与 MySQL 在 Linux 测试机临时容器中运行，SQL Server 使用 Windows LocalDB，通过 SSH 转发连接同一个 Pulsar 实例。
+
+```powershell
+dotnet test tests/Maomi.MQ.Pulsar.IntegrationTests -c Release
+dotnet test tests/Maomi.MQ.Pulsar.Transaction.IntegrationTests -c Release
+dotnet test tests/Maomi.MQ.Pulsar.Transaction.EFCore.IntegrationTests -c Release
+dotnet run --project examples/11-PulsarTransaction -c Release -f net10.0
+```
+
+[订单示例](../examples/11-PulsarTransaction/Program.cs)使用独立的 PostgreSQL 测试库与持久化主题，需设置 `MAOMI_PULSAR_TX_POSTGRES`。可通过 `MAOMI_PULSAR_URL` 和 `MAOMI_PULSAR_TOPIC` 指定连接地址与主题。示例会保留业务表、消息表、主题和订阅。
 
 ## 真实服务验证
 

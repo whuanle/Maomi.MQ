@@ -5,6 +5,7 @@
 | 业务完成的条件 | 应用应做什么 |
 | --- | --- |
 | 订单与待发布消息一起写入数据库 | 使用 RabbitMQ 的 [Outbox / Inbox](./8.transcation.md)。发布确认前后都可能发生重放，按消息 ID 去重 |
+| 业务事务提交后向 Pulsar 可靠发布 | 使用 [Pulsar 本地消息表](../src/transactions/Maomi.MQ.Pulsar.Transaction/USAGE.md)或 [EF Core 扩展](../src/transactions/Maomi.MQ.Pulsar.Transaction.EFCore/USAGE.md)。按稳定的事件 ID 和订阅范围去重，数据库提交后再确认 |
 | 一批日志已写入分析系统 | 成功返回后框架按 Kafka 分区提交进度。手动模式需调用 `RequestCommit()`。批次处理失败时应抛出异常 |
 | 某个订单状态已处理 | 在 Pulsar KeyShared 订阅中确认该条 MessageId。失败时可请求单条重投，不能累计确认 |
 
@@ -130,6 +131,7 @@ pulsar.SubscribeAdaptive<string, BillingHandler>(
 - [RabbitMQ 业务事务](../examples/07-Transaction/)展示提交订单、登记 Outbox 和处理 Inbox。[RabbitMQ 使用说明](../src/Maomi.MQ.RabbitMQ/USAGE.md)介绍原有消费模型。
 - [Kafka 日志 Worker](../examples/09-Kafka/Maomi.MQ.Examples.Kafka.Worker/Program.cs)按条数、字节数和等待时间封批。先创建测试主题，再运行示例。[Kafka 使用说明](../src/Maomi.MQ.Kafka/USAGE.md)包含原生事务、分区并发和背压配置。
 - [Pulsar 订单 Worker](../examples/10-Pulsar/Program.cs)发布同一个订单的多次状态变更，按 Key 接收并手动确认。[Pulsar 使用说明](../src/Maomi.MQ.Pulsar/USAGE.md)包含订阅选择、消息重投、延迟投递和 Reader。
+- [Pulsar 本地事务示例](../examples/11-PulsarTransaction/Program.cs)在 PostgreSQL 中同时登记订单和事件，使用 KeyShared 分发并通过 Inbox 保护业务更新。独立的 [MediatR](../src/other/Maomi.MQ.Pulsar.MediatR/USAGE.md) 和 [FastEndpoints](../src/other/Maomi.MQ.Pulsar.FastEndpoints/USAGE.md) 扩展可接入已有处理器。
 - [OpenTelemetry 接入](../src/OpenTelemetry.Instrumentation.MaomiMQ/USAGE.md)只需安装一个可选包。分别在 tracing 和 metrics 中注册 `AddMaomiMQInstrumentation()`，日志使用宿主的 `ILogger` 和日志导出器。按名称订阅不会自动配置导出端。
 
 [包迁移与兼容性](./core-evolution.md) · [验证记录和复现命令](./multi-mq-validation.md)

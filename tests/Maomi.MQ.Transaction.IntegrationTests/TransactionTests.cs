@@ -13,7 +13,11 @@ namespace Maomi.MQ.Transaction.IntegrationTests;
 
 public sealed partial class TransactionTests : IAsyncLifetime
 {
-#if NET9_0
+#if NET8_0
+    private const string DatabaseVariable = "MQ_TEST_SQLSERVER";
+    private static readonly string Provider = "sqlserver";
+    private DbConnection Connect() => new Microsoft.Data.SqlClient.SqlConnection(_connectionString);
+#elif NET9_0
     private const string DatabaseVariable = "MQ_TEST_MYSQL";
     private static readonly string Provider = "mysql";
     private DbConnection Connect() => new MySqlConnection(_connectionString);
@@ -72,7 +76,9 @@ public sealed partial class TransactionTests : IAsyncLifetime
             };
             o.Cleanup = new MQTransactionCleanupOptions { Enabled = true, MaxCompletedCount = 2, DeleteBatchSize = 2 };
         });
-#if NET9_0
+#if NET8_0
+        services.AddMaomiMQTransactionEFCore((_, o) => o.UseSqlServer(_connectionString));
+#elif NET9_0
         services.AddMaomiMQTransactionEFCore((_, o) => o.UseMySql(_connectionString, new MySqlServerVersion(new Version(8, 0))));
 #else
         services.AddMaomiMQTransactionEFCore((_, o) => o.UseNpgsql(_connectionString));
@@ -146,7 +152,8 @@ public sealed partial class TransactionTests : IAsyncLifetime
             throw new ApplicationException("库存服务失败");
         }));
         Assert.Equal(100, await Sql($"SELECT qty FROM {Stock}"));
-        Assert.Equal(1, await Sql($"SELECT COUNT(*) FROM {Inbox} WHERE status=3 AND last_error LIKE '%库存%'"));
+        var pattern = Provider == "sqlserver" ? "N'%库存%'" : "'%库存%'";
+        Assert.Equal(1, await Sql($"SELECT COUNT(*) FROM {Inbox} WHERE status=3 AND last_error LIKE {pattern}"));
         await Task.WhenAll(Enumerable.Range(0, 12).Select(_ => Barrier.ExecuteInBarrierAsync("stock", _header, Debit)));
         Assert.Equal(95, await Sql($"SELECT qty FROM {Stock}"));
     }

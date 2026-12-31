@@ -8,7 +8,7 @@
 
 - **消息发布：** `IMessagePublisher` 手动指定 exchange/routing key；通过 `[RouterKey]` 和 `AutoPublishAsync` 自动路由；支持配置 RabbitMQ `BasicProperties`。
 - **发布通道：** 支持创建独立 channel publisher、RabbitMQ publisher confirms，以及原生事务发布接口。
-- **消费者：** 基础 `IConsumer<TMessage>`、事件总线中间件、运行时动态订阅，以及可通过 `ITypeFilter` 接入自定义消费模式。
+- **消费者：** 基础 `IConsumer<TMessage>`、静态单例 `IStaticConsumer<TMessage>`、事件总线中间件、运行时动态订阅，以及可通过 `ITypeFilter` 接入自定义消费模式。
 - **队列与路由：** 扫描程序集注册消费者；配置队列自动声明、exchange 绑定、routing key、Fanout/Direct/Topic/Headers 类型和广播模式。
 - **可靠性：** 失败通知与 fallback、重试策略、失败重回队列控制、死信 exchange/routing key、消息/队列过期配置。
 - **并发与顺序：** 每个消费者独立 channel；可设置 Qos 预取数量，并结合 RabbitMQ consumer dispatch concurrency 调优吞吐或顺序。
@@ -79,6 +79,7 @@ public sealed class OrderCreated
 
 ```csharp
 using Maomi.MQ;
+using Maomi.MQ.Attributes;
 
 [Consumer("orders.created", Qos = 10, RetryFaildRequeue = false)]
 public sealed class OrderCreatedConsumer : IConsumer<OrderCreated>
@@ -98,6 +99,55 @@ public sealed class OrderCreatedConsumer : IConsumer<OrderCreated>
 ```
 
 `ExecuteAsync` 执行业务；异常时会按重试策略再次执行并调用 `FaildAsync`；重试结束后调用 `FallbackAsync` 决定最终消息状态。避免在消费者中吞掉需要触发重试的异常。
+
+## 静态消费者与按需作用域
+
+普通 `IConsumer<T>` 每次投递都会创建 DI 作用域并解析消费者。如果大多数消息只需要内存计算，少数消息才需要访问数据库，可以将接口换成 `IStaticConsumer<T>`。程序集扫描和 `CustomConsumerTypeFilter.AddConsumer<T>()` 都支持这个接口。
+
+例如，下面的消费者统计执行次数，只为需要复核的订单创建作用域。将业务实现注册为 `AddScoped<IOrderReview, OrderReview>()`，再按前文配置扫描消费者所在的程序集。
+
+```csharp
+using Maomi.MQ;
+using Maomi.MQ.Attributes;
+using Microsoft.Extensions.DependencyInjection;
+
+public sealed record OrderSubmitted(long OrderId, bool NeedsReview);
+
+public interface IOrderReview
+{
+    Task ReviewAsync(long orderId);
+}
+
+[Consumer("orders.review", RetryFaildRequeue = false)]
+public sealed class OrderReviewConsumer(IServiceScopeFactory scopeFactory)
+    : IStaticConsumer<OrderSubmitted>
+{
+    private long _attempts;
+
+    public async Task ExecuteAsync(MessageHeader header, OrderSubmitted message)
+    {
+        Interlocked.Increment(ref _attempts);
+        if (!message.NeedsReview)
+        {
+            return;
+        }
+
+        await using var scope = scopeFactory.CreateAsyncScope();
+        var review = scope.ServiceProvider.GetRequiredService<IOrderReview>();
+        await review.ReviewAsync(message.OrderId);
+    }
+
+    public Task FaildAsync(MessageHeader header, Exception ex, int retryCount, OrderSubmitted message)
+        => Task.CompletedTask;
+
+    public Task<ConsumerState> FallbackAsync(MessageHeader header, OrderSubmitted? message, Exception? ex)
+        => Task.FromResult(ConsumerState.Nack);
+}
+```
+
+- **实例生命周期**　每个根容器为同一实现类型创建一个实例，多个队列可以复用它。框架在订阅前解析实例，由容器负责释放。多个服务进程各有自己的实例。
+- **依赖与重试**　构造函数只注入适合单例持有的依赖。像 `DbContext`、`IMessagePublisher` 这样的 Scoped 服务应从临时作用域解析。上例每次重试都会重新进入 `ExecuteAsync`，复核操作应保持幂等，计数器记录的是执行次数。
+- **并发与追踪**　同一实例可能并发处理多条消息。将消息头、业务上下文和作用域保存在局部变量中。在处理方法内读取 `Activity.Current`，不要在构造函数或实例字段里缓存它。每次投递都有独立的日志作用域，启用追踪后，执行、重试和补偿都归属本次消费，ACK 或 NACK 完成或发生异常后结束追踪。
 
 ## 常用队列配置
 

@@ -2,6 +2,16 @@
 
 面向日志采集、流式转换和批量入库。使用 Confluent.Kafka 的消息、分区、消费组、交付报告和事务 API。可与 RabbitMQ、Pulsar 共存，独立安装时无需引用 Maomi.MQ.Core、数据库事务包或其它 MQ 客户端。
 
+## 复用消息序列化器
+
+安装 [Maomi.MQ.Kafka.Serialization](../serializers/Maomi.MQ.Kafka.Serialization/USAGE.md) 后，`AddProducer`、`Subscribe` 和 `SubscribeBatch` 可直接接收 `IMessageSerializer`。支持 JSON、Google.Protobuf、protobuf-net、MessagePack、Thrift 和自定义实现。
+
+```csharp
+var codec = new GoogleProtobufMessageSerializer(); // Maomi.MQ.Message.Protobuf
+kafka.AddProducer<string, OrderCreated>(codec);
+kafka.Subscribe<string, OrderCreated, Billing>("orders", "billing", codec);
+```
+
 ## 批量生产和消费
 
 以下代码适用于 .NET Generic Host。每个连接名有独立的客户端配置，生产者按连接名和键值类型注册为单例。每个订阅启动一个消费组成员。

@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>Scoped MediatR commands and notifications for Maomi.MQ.Pulsar subscriptions.</Description>
+    <PackageReleaseNotes>Dispatch schema values or native Pulsar deliveries through MediatR with host-managed acknowledgement.</PackageReleaseNotes>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../Maomi.MQ.Pulsar/Maomi.MQ.Pulsar.csproj" />
+    <PackageReference Include="MediatR" />
+  </ItemGroup>
+</Project>

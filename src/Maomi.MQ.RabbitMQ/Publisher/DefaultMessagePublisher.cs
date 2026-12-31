@@ -267,7 +267,7 @@ public partial class DefaultMessagePublisher : IMessagePublisher, IChannelMessag
 
     protected virtual void InitializeMessageProperties<TMessage>(BasicProperties properties, ref MessageHeader messageHeader)
     {
-        var messageSerializer = ResolveMessageSerializer<TMessage>();
+        var messageSerializer = _mqOptions.MessageSerializers.ResolveSerializer<TMessage>();
         InitializeMessageProperties<TMessage>(properties, ref messageHeader, messageSerializer);
     }
 
@@ -353,18 +353,5 @@ public partial class DefaultMessagePublisher : IMessagePublisher, IChannelMessag
 
         var messageType = message?.GetType() ?? typeof(TMessage);
         throw new InvalidOperationException($"No suitable message serializer found for message type [{messageType.FullName}].");
-    }
-
-    private IMessageSerializer ResolveMessageSerializer<TMessage>()
-    {
-        foreach (var item in _mqOptions.MessageSerializers)
-        {
-            if (item.SerializerVerify<TMessage>())
-            {
-                return item;
-            }
-        }
-
-        throw new InvalidOperationException($"No suitable message serializer found for message type [{typeof(TMessage).FullName}].");
     }
 }

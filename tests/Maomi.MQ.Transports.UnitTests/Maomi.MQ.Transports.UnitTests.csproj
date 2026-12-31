@@ -15,5 +15,14 @@
     <ProjectReference Include="..\..\src\Maomi.MQ.RabbitMQ\Maomi.MQ.RabbitMQ.csproj" />
     <ProjectReference Include="..\..\src\Maomi.MQ.Kafka\Maomi.MQ.Kafka.csproj" />
     <ProjectReference Include="..\..\src\Maomi.MQ.Pulsar\Maomi.MQ.Pulsar.csproj" />
+    <ProjectReference Include="../../src/serializers/Maomi.MQ.Kafka.Serialization/Maomi.MQ.Kafka.Serialization.csproj" />
+    <ProjectReference Include="../../src/serializers/Maomi.MQ.Pulsar.Serialization/Maomi.MQ.Pulsar.Serialization.csproj" />
+    <ProjectReference Include="../../src/serializers/Maomi.MQ.Message.Protobuf/Maomi.MQ.Message.Protobuf.csproj" />
+    <ProjectReference Include="../../src/serializers/Maomi.MQ.Message.Protobuf-net/Maomi.MQ.Message.Protobuf-net.csproj" />
+    <ProjectReference Include="../../src/serializers/Maomi.MQ.Message.MessagePack/Maomi.MQ.Message.MessagePack.csproj" />
+    <ProjectReference Include="../../src/serializers/Maomi.MQ.Message.Thrift/Maomi.MQ.Message.Thrift.csproj" />
+    <Compile Include="../Maomi.MQ.Message.Protobuf-net.UnitTests/ProtobufNetEvent.cs" Link="ProtobufNetEvent.cs" />
+    <Compile Include="../Maomi.MQ.Message.MessagePack.UnitTests/MessagePackEvent.cs" Link="MessagePackEvent.cs" />
+    <Compile Include="../Maomi.MQ.Message.Thrift.UnitTests/ThriftEvent.cs" Link="ThriftEvent.cs" />
   </ItemGroup>
 </Project>

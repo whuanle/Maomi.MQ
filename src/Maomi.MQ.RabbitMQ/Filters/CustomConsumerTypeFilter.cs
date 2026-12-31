@@ -6,7 +6,6 @@
 
 using Maomi.MQ.Consumer;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.DependencyInjection.Extensions;
 using System.Reflection;
 
 namespace Maomi.MQ.Filters;
@@ -38,23 +37,11 @@ public class CustomConsumerTypeFilter : ITypeFilter
         {
             var (type, consumerOptions) = item;
 
-            var queueName = consumerOptions.Queue;
-
             var consumerInterface = type.GetInterfaces().Where(x => x.IsGenericType)
                 .FirstOrDefault(x => x.GetGenericTypeDefinition() == typeof(IConsumer<>))!;
 
-            services.Add(new ServiceDescriptor(serviceType: type, implementationType: type, lifetime: ServiceLifetime.Scoped));
-
             var eventType = consumerInterface.GenericTypeArguments[0];
-            var consumerType = new ConsumerType
-            {
-                Queue = queueName,
-                Consumer = type,
-                Event = eventType,
-                ConsumerOptions = consumerOptions
-            };
-
-            consumerTypes.Add(consumerType);
+            consumerTypes.Add(ConsumerTypeFilter.RegisterConsumer(services, type, eventType, consumerOptions));
         }
 
         return consumerTypes;

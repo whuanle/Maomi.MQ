@@ -17,8 +17,13 @@ namespace Maomi.MQ.Pulsar.Diagnostics;
 /// </summary>
 internal static class PulsarDiagnostics
 {
+    /// <summary>
+    /// Shared meter for Pulsar operations and optional extensions.<br />
+    /// Pulsar 操作及其可选扩展共用的指标计量器.
+    /// </summary>
+    internal static readonly Meter Meter = new(MqTelemetryNames.Pulsar);
+
     private static readonly ActivitySource Source = new(MqTelemetryNames.Pulsar);
-    private static readonly Meter Meter = new(MqTelemetryNames.Pulsar);
     private static readonly Counter<long> Messages = Meter.CreateCounter<long>("maomi.mq.pulsar.messages", "{message}");
     private static readonly Histogram<double> Duration = Meter.CreateHistogram<double>("maomi.mq.pulsar.duration", "s");
     private static readonly Histogram<int> Concurrency = Meter.CreateHistogram<int>("maomi.mq.pulsar.consumer.concurrency", "{worker}");

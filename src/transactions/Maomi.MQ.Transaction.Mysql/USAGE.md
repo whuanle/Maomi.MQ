@@ -42,6 +42,8 @@ builder.Services.AddMaomiMQTransaction(options =>
 
 ## 建表与运行
 
+使用 MariaDB 时也通过 `AddMaomiMQTransactionMySql()` 注册，保留 `ProviderName = TransactionProviderNames.MySql`。后台批量领取 Outbox 消息时，MySQL 8 及以上、MariaDB 10.6 及以上的 InnoDB 表使用 `FOR UPDATE SKIP LOCKED`，允许先处理未被锁定的消息。旧版本或版本解析失败时使用 `FOR UPDATE`，扫描可能等待其他事务释放行锁。
+
 默认 `AutoCreateTable` 为 `false`。请先运行仓库 `asserts/transaction-mysql-default-create-table.sql`，或在受控开发环境显式设置 `AutoCreateTable = true`。数据库连接需有创建/读取/更新/清理事务消息表的权限。
 
 业务事务中使用 `ITransactionOutboxService.RegisterAsync(...)` 保存 Outbox 记录，提交数据库事务后调用返回值的 `PublishAsync(...)`。消费端可通过 `ITransactionBarrierService` 实现 Inbox Barrier；示例见 `Maomi.MQ.Transaction` 包的 `USAGE.md`。

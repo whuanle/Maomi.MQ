@@ -37,6 +37,7 @@ public static class PulsarExtensions
 
         var options = new PulsarOptions();
         configure(options);
+        services.AddKeyedSingleton<IReadOnlyDictionary<string, PulsarOptions.ProducerRegistration>>(name, options.Producers);
         services.AddKeyedSingleton<IPulsarClient>(name, (_, _) => options.Client.Build());
         services.AddKeyedSingleton<IPulsarConnection>(name, (sp, _) =>
             new PulsarConnection(sp.GetRequiredKeyedService<IPulsarClient>(name), options.Producers));

@@ -1,42 +1,85 @@
-* # Maomi.MQ 　　　　　　　　　　　　　　　　　　　　[中文](./README.zh-cn.md)
+# Maomi.MQ
 
-  **Author:**  whuanle   
-  **Documentation URL:** [https://docs.whuanle.cn/zh/maomi_mq](https://docs.whuanle.cn/zh/maomi_mq)
-  **Repository URL:** [https://github.com/whuanle/Maomi.MQ](https://github.com/whuanle/Maomi.MQ)    
-  **Author Blogs:**    
-  
-  * [https://www.whuanle.cn](https://www.whuanle.cn)    
-  * [https://www.cnblogs.com/whuanle](https://www.cnblogs.com/whuanle)    
-    
-  ## Introduction  
-  
-  Maomi.MQ packages target .NET 8, 9, 10 and 11. Use the .NET 11 SDK to build all targets.
+**Documentation** · <https://docs.whuanle.cn/en/maomi_mq>
 
-  Applications can use the following packages independently or together. Each library keeps its broker's delivery and acknowledgement model.
+**Changelog** · <https://docs.whuanle.cn/en/maomi_mq/changelog>
 
-  * [Maomi.MQ.RabbitMQ](https://github.com/whuanle/Maomi.MQ/blob/main/src/Maomi.MQ.RabbitMQ/USAGE.md) provides routing, publisher confirms, retries and optional database inbox/outbox support through `AddMaomiMQ`.
-  * [Maomi.MQ.Kafka](https://github.com/whuanle/Maomi.MQ/blob/main/src/Maomi.MQ.Kafka/USAGE.md) provides batched processing, partition concurrency, offset management and native Kafka transactions through `AddMaomiKafka`.
-  * [Maomi.MQ.Pulsar](https://github.com/whuanle/Maomi.MQ/blob/main/src/Maomi.MQ.Pulsar/USAGE.md) provides schema-aware producers, four subscription modes, delayed delivery and readers through `AddMaomiPulsar`.
-  * [Maomi.MQ.Instrumentation](https://github.com/whuanle/Maomi.MQ/blob/main/src/OpenTelemetry.Instrumentation.MaomiMQ/USAGE.md) subscribes to traces and metrics for all three libraries. Logging uses the host's existing providers.
+中文文档 · <https://docs.whuanle.cn/zh/maomi_mq>
 
-  See the [combined example](https://github.com/whuanle/Maomi.MQ/blob/main/docs/multi-mq.md) and [Core migration guide](https://github.com/whuanle/Maomi.MQ/blob/main/docs/core-evolution.md). The following sections cover RabbitMQ.
+Maomi.MQ provides three open-source messaging libraries for .NET. Use RabbitMQ for reliable business messaging, Kafka for high-volume logs and database change streams, and Pulsar to deliver events to multiple services with independent subscriptions.
 
-  Maomi.MQ.RabbitMQ is a communication model designed specifically for RabbitMQ publishers and consumers, greatly simplifying the code for publishing and messaging. It provides a series of convenient and practical features, allowing developers to achieve high-performance consumption and event orchestration through the framework's consumption model. The framework also supports a range of convenient functionalities, such as publisher confirmation mechanism, custom retry mechanism, compensation mechanism, dead-letter queue, delayed queue, and connection channel reuse. This allows developers to focus more on business logic, simplifying cross-process messaging communication and making cross-process message delivery more straightforward and reliable.
-  
-  Additionally, the framework supports distributed observability through built-in runtime APIs, allowing further collection of observability information by using frameworks like OpenTelemetry, which can be pushed to infrastructure platforms.  
-  
-  ### Table of Contents  
-  
-  * [Quick Start](https://docs.whuanle.cn/zh/maomi_mq/1.start.html)
-  * [Refactored local examples](./example/samples/README.md)
-  * [Publishing Events](https://docs.whuanle.cn/zh/maomi_mq/2.publisher.html)
-  * [Consumers](https://docs.whuanle.cn/zh/maomi_mq/2.0.consumer.html)
-    - [Consumer Mode](https://docs.whuanle.cn/zh/maomi_mq/2.1.consumer.html)
-    - [Event Bus Mode](https://docs.whuanle.cn/zh/maomi_mq/2.2.eventbus.html)
-    - [Custom Consumers and Dynamic Subscriptions](https://docs.whuanle.cn/zh/maomi_mq/2.3.dynamic.md)
-  * [Configuration and Debugging](https://docs.whuanle.cn/zh/maomi_mq/3.configuration.html)
-  * [QoS Concurrency and Order](https://docs.whuanle.cn/zh/maomi_mq/4.qos.html)
-  * [Retry](https://docs.whuanle.cn/zh/maomi_mq/5.retry.html)
-  * [Dead Letter Queue](https://docs.whuanle.cn/zh/maomi_mq/6.dead_queue.html)
-  * [Observability](https://docs.whuanle.cn/zh/maomi_mq/7.opentelemetry.html)
-  * [Support MediatR/FastEndpoints](https://docs.whuanle.cn/zh/maomi_mq/8.other_support.html)
+Install the libraries independently or use them together in one application. Each exposes its broker’s native controls, including RabbitMQ exchanges and routing keys, Kafka partitions and offsets, and Pulsar message keys and subscription types.
+
+## Architecture
+
+![A .NET application connects independently to RabbitMQ, Kafka and Pulsar through their native clients. One optional OpenTelemetry package observes all three libraries.](docs/images/architecture-en.png)
+
+Solid arrows show registration and messaging. Dashed arrows show how `Maomi.MQ.Instrumentation` collects traces and metrics from each library. Messages go directly through the corresponding broker client.
+
+Library selection and multi-broker example · <https://docs.whuanle.cn/en/maomi_mq/overview>
+
+## RabbitMQ · Reliable business messaging
+
+`Maomi.MQ.RabbitMQ` declares queues and binds exchanges from consumer configuration. It supports publisher confirms, retries, dead lettering and dynamic subscriptions. With the transactional outbox, an order and its pending event commit together. Dispatch resumes after a restart. An inbox entry committed with the stock update prevents a redelivery from decrementing stock twice.
+
+```bash
+dotnet add package Maomi.MQ.RabbitMQ
+```
+
+Quick start · <https://docs.whuanle.cn/en/maomi_mq/rabbitmq/1.start>
+
+Transactional outbox and inbox · <https://docs.whuanle.cn/en/maomi_mq/rabbitmq/8.transcation>
+
+## Kafka · Log ingestion and stream processing
+
+`Maomi.MQ.Kafka` supports batch publishing, parallel processing across partitions and offset management. Group log records by count, bytes and wait time, or let the consumer adjust batch size to downstream performance. For Kafka-to-Kafka pipelines, commit output records and input offsets in one Kafka transaction.
+
+```bash
+dotnet add package Maomi.MQ.Kafka
+```
+
+Quick start · <https://docs.whuanle.cn/en/maomi_mq/kafka/README>
+
+Change data capture (CDC) · <https://docs.whuanle.cn/en/maomi_mq/kafka/6.cdc>
+
+## Pulsar · Event distribution and per-key ordering
+
+`Maomi.MQ.Pulsar` supports Shared, KeyShared, Exclusive and Failover subscriptions. On a single order topic, a warehouse can process updates in order per key while an audit service writes records in parallel. Each subscription acknowledges its own deliveries. The library also supports delayed delivery, historical reads, adaptive concurrency and a transactional outbox and inbox.
+
+```bash
+dotnet add package Maomi.MQ.Pulsar
+```
+
+Quick start · <https://docs.whuanle.cn/en/maomi_mq/pulsar/README>
+
+Ordering by key · <https://docs.whuanle.cn/en/maomi_mq/pulsar/2.1.keyshared>
+
+## Performance and reliability tests
+
+| Workload | Observed result | Setup and data |
+| --- | --- | --- |
+| RabbitMQ transactions | No inventory discrepancies across 116,000 orders with rollbacks and post-commit redeliveries | <https://docs.whuanle.cn/en/maomi_mq/rabbitmq/8.1.transaction-benchmarks> |
+| Kafka change streams | Adaptive batching achieved a median of 56,106 records/s in the three-phase CDC test | <https://docs.whuanle.cn/en/maomi_mq/kafka/benchmarks> |
+| Pulsar KeyShared | No same-key overlap or ordering errors across 300,000 order events | <https://docs.whuanle.cn/en/maomi_mq/pulsar/benchmarks> |
+
+## Integration and runtime support
+
+One `Maomi.MQ.Instrumentation` package collects traces and metrics for all three libraries with your existing application logging configuration. RabbitMQ and Pulsar integrate with EF Core, MediatR and FastEndpoints. RabbitMQ supports JSON, Protobuf, MessagePack and Thrift. Kafka and Pulsar expose their clients’ serialization and compression settings.
+
+Install `Maomi.MQ.Kafka.Serialization` or `Maomi.MQ.Pulsar.Serialization` to reuse existing `IMessageSerializer` implementations.
+
+Serialization and deserialization · <https://docs.whuanle.cn/en/maomi_mq/serializer>
+
+Tracing, metrics and logs · <https://docs.whuanle.cn/en/maomi_mq/opentelemetry>
+
+The NuGet packages target .NET 8, 9, 10 and 11. Building all targets requires the .NET 11 SDK.
+
+## Project
+
+Author · whuanle (痴者工良) · MIT license
+
+Source · <https://github.com/whuanle/Maomi.MQ>
+
+中文 README · <https://github.com/whuanle/Maomi.MQ/blob/main/README.zh-cn.md>
+
+Author’s blogs · <https://www.whuanle.cn/> · <https://www.cnblogs.com/whuanle>

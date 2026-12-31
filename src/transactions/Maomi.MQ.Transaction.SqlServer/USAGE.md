@@ -47,3 +47,10 @@ builder.Services.AddMaomiMQTransaction(options =>
 业务事务中使用 `ITransactionOutboxService.RegisterAsync(...)` 保存 Outbox 记录，提交数据库事务后调用返回值的 `PublishAsync(...)`。消费端可通过 `ITransactionBarrierService` 实现 Inbox Barrier；示例见 `Maomi.MQ.Transaction` 包的 `USAGE.md`。
 
 本包只提供 SQL Server 方言实现，不提供跨数据库与 RabbitMQ 的 XA/全局事务；业务需容忍重复投递并保证幂等。
+
+## 并发与事务边界
+
+- 后台投递用 `UPDATE … OUTPUT` 在领取时读回消息，提交领取事务后再向 RabbitMQ 发送。默认锁定读和 `READ_COMMITTED_SNAPSHOT ON` 均可使用。请保持 Outbox 表没有启用的 UPDATE 触发器，以支持直接返回结果的 OUTPUT。
+- `DispatchConcurrency` 默认 1。每路独立使用连接和通道。`ConfirmBatchSize` 默认 8，只有已收到 RabbitMQ 确认、仍属于当前锁的消息会被写回。崩溃后可能重放，请在同一事务中完成 Inbox 去重和业务写入。
+- 自动建表和清理使用 `sp_getapplock`。建表锁随事务结束释放，清理锁在一轮清理结束后由原连接释放。应用账号需要具备调用这些过程的权限。
+- 使用 EF Core 外层事务时保持 `MultipleActiveResultSets=False`，以便失败时可回滚到保存点。若出现 SQL Server 错误 1205，请使用原消息 ID 重新执行整个事务。开启 `XACT_ABORT` 时，Inbox 在插入前先锁定目标键范围，避免重复消息导致调用方事务被回滚。

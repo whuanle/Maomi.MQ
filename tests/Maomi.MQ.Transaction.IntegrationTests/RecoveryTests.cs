@@ -80,7 +80,8 @@ public sealed partial class TransactionTests
             await WaitFor($"SELECT COUNT(*) FROM {Outbox} WHERE status=3 AND message_id=3", 1);
             await Declare();
             await WaitFor($"SELECT COUNT(*) FROM {Outbox} WHERE status=2 AND message_id=3 AND retry_count>0 AND last_error=''", 1);
-            await WaitFor($"SELECT COUNT(*) FROM {Outbox} WHERE status=3 AND retry_count=3 AND length(last_error)=128 AND lock_id=''", 2);
+            var length = Provider == "sqlserver" ? "DATALENGTH(last_error)/2" : "length(last_error)";
+            await WaitFor($"SELECT COUNT(*) FROM {Outbox} WHERE status=3 AND retry_count=3 AND {length}=128 AND lock_id=''", 2);
             await Task.Delay(400);
             Assert.Equal(2, await Sql($"SELECT COUNT(*) FROM {Outbox} WHERE retry_count=3 AND status=3"));
         });

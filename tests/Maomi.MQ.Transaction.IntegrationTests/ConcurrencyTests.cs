@@ -56,7 +56,9 @@ public sealed partial class TransactionTests
         await using var tx = await db.BeginTransactionAsync(IsolationLevel.ReadCommitted);
         using var cmd = db.CreateCommand();
         cmd.Transaction = tx;
-        cmd.CommandText = $"SELECT message_id FROM {Outbox} WHERE message_id=1 FOR UPDATE";
+        cmd.CommandText = Provider == "sqlserver"
+            ? $"SELECT message_id FROM {Outbox} WITH (UPDLOCK, ROWLOCK, INDEX(1)) WHERE message_id=1"
+            : $"SELECT message_id FROM {Outbox} WHERE message_id=1 FOR UPDATE";
         await cmd.ExecuteScalarAsync();
         await WithWorkers<PublisherBackgroundService>(1, async () =>
         {
@@ -171,7 +173,10 @@ public sealed partial class TransactionTests
 
         var transfers = new[] { Transfer(1, true), Transfer(2, true) };
         var error = await Assert.ThrowsAnyAsync<DbException>(() => Task.WhenAll(transfers));
-        Assert.True(error.SqlState is "40001" or "40P01", error.Message);
+        if (Provider == "sqlserver")
+            Assert.Equal(1205, Assert.IsType<Microsoft.Data.SqlClient.SqlException>(error).Number);
+        else
+            Assert.True(error.SqlState is "40001" or "40P01", error.Message);
         Assert.Equal(198, await Sql($"SELECT SUM(qty) FROM {Stock}"));
         var victim = Array.FindIndex(transfers, task => task.IsFaulted) + 1;
         await Transfer(victim, false);

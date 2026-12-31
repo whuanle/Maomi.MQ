@@ -23,6 +23,7 @@ public sealed partial class TransactionTests
         }, []);
         services.AddMaomiMQTransactionMySql();
         services.AddMaomiMQTransactionPostgres();
+        services.AddMaomiMQTransactionSqlServer();
         services.AddMaomiMQTransaction(o =>
         {
             o.ProviderName = Provider;

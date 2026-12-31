@@ -71,7 +71,7 @@ public class DbTransactionTypeFilter : ITypeFilter
                 return;
             }
 
-            consumerAttribute = register.Options.Clone();
+            consumerAttribute = register.ConsumerOptions.Clone();
         }
 
         if (_consumers.FirstOrDefault(x => x.Queue == consumerAttribute.Queue) is ConsumerType existConsumerType)

@@ -4,10 +4,6 @@
 	</PropertyGroup>
 
 	<ItemGroup>
-		<None Include="package.png" Pack="true" PackagePath="\" />
-	</ItemGroup>
-
-	<ItemGroup>
 		<PackageReference Include="MediatR" />
 	</ItemGroup>
 

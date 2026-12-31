@@ -16,6 +16,7 @@ using Microsoft.Extensions.Logging;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Linq.Expressions;
 using System.Reflection;
 
@@ -151,16 +152,32 @@ public abstract class ConsumerBaseService : BackgroundService
         await consummerChannel.BasicQosAsync(prefetchSize: 0, prefetchCount: consumerOptions.Qos, global: false);
         var consumer = new AsyncEventingBasicConsumer(consummerChannel);
         Func<IServiceProvider, object> resolveConsumer = provider => provider.GetRequiredService(consumerType);
+        var staticConsumer = typeof(IStaticConsumer<TMessage>).IsAssignableFrom(consumerType)
+            ? await CreateStaticConsumerAsync<TMessage>(consumerType, consumerOptions)
+            : null;
 
         _logger.LogInformation("Start consuming queue [{Queue}] with consumer [{ConsumerType}]", consumerOptions.Queue, consumerType.Name);
         consumer.ReceivedAsync += async (sender, eventArgs) =>
         {
             try
             {
+                // Only RabbitMQ's delivery span belongs to this message. Changes to Activity.Current
+                // stay inside this async callback, including when no tracing listener is installed.
+                if (staticConsumer != null && Activity.Current is { } current && current.Source.Name != RabbitMQActivitySource.SubscriberSourceName)
+                {
+                    Activity.Current = null;
+                }
+
                 Dictionary<string, object> loggerState = CreateLoggerState(eventArgs, consumerOptions);
 
                 using (_logger.BeginScope(loggerState))
                 {
+                    if (staticConsumer != null)
+                    {
+                        await staticConsumer.ConsumerAsync(consummerChannel, eventArgs);
+                        return;
+                    }
+
                     await using var scope = _serviceProvider.CreateAsyncScope();
                     var messageConsumer = new MessageConsumer<TMessage>(scope.ServiceProvider, consumerOptions, resolveConsumer);
                     await messageConsumer.ConsumerAsync(consummerChannel, eventArgs);
@@ -242,5 +259,18 @@ public abstract class ConsumerBaseService : BackgroundService
             consumerOptions);
 
         return Expression.Lambda<CreateConsumerHandler>(method, service, channel, consumer, message, consumerOptions).Compile();
+    }
+
+    private Task<MessageConsumer<TMessage>> CreateStaticConsumerAsync<TMessage>(Type consumerType, IConsumerOptions options)
+        where TMessage : class
+    {
+        // Resolve once before subscribing, without flowing startup Activity or AsyncLocal values
+        // into the singleton constructor. No thread-pool dispatch is needed per delivery.
+        using var flow = ExecutionContext.IsFlowSuppressed() ? default : ExecutionContext.SuppressFlow();
+        return Task.Run(() =>
+        {
+            var instance = (IStaticConsumer<TMessage>)_serviceProvider.GetRequiredService(consumerType);
+            return new MessageConsumer<TMessage>(_serviceProvider, options, _ => instance);
+        });
     }
 }

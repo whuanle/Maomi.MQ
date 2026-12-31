@@ -12,5 +12,6 @@
     <Compile Include="..\Shared\Tuning\AdaptiveHillClimber.cs" Link="Tuning\AdaptiveHillClimber.cs" />
     <Compile Include="..\Shared\Tuning\ResourceFeedback.cs" Link="Tuning\ResourceFeedback.cs" />
     <InternalsVisibleTo Include="Maomi.MQ.Pulsar.UnitTests" />
+    <InternalsVisibleTo Include="Maomi.MQ.Pulsar.Transaction" />
   </ItemGroup>
 </Project>

@@ -30,6 +30,13 @@ builder.Services.AddMaomiMQ(
     [typeof(Program).Assembly],
     f => f.AddRange(Maomi.MQ.Extensions.CreateTransactionFilters()));
 
+#if NET11_0_OR_GREATER
+var transactionConnectionString = builder.Configuration.GetConnectionString("TransactionPostgres")
+    ?? Environment.GetEnvironmentVariable("MQ_TRANSACTION_POSTGRES")
+    ?? "Host=127.0.0.1;Database=maomi_mq;Username=postgres";
+
+builder.Services.AddDbContext<TransactionEfCoreDbContext>(options => options.UseNpgsql(transactionConnectionString));
+#else
 var transactionConnectionString = builder.Configuration.GetConnectionString("TransactionDb")
     ?? builder.Configuration["TransactionDb"]
     ?? Environment.GetEnvironmentVariable("MQ_TRANSACTION_DB")
@@ -39,12 +46,18 @@ builder.Services.AddDbContext<TransactionEfCoreDbContext>(options =>
 {
     options.UseMySql(transactionConnectionString, ServerVersion.AutoDetect(transactionConnectionString));
 });
+#endif
 
 builder.Services.AddMaomiMQTransaction(options =>
 {
     // Keeps transaction runtime options and background dispatcher enabled.
+#if NET11_0_OR_GREATER
+    options.ProviderName = "postgres";
+    options.Connection = _ => new Npgsql.NpgsqlConnection(transactionConnectionString);
+#else
     options.ProviderName = "mysql";
     options.Connection = _ => new MySqlConnector.MySqlConnection(transactionConnectionString);
+#endif
     options.AutoCreateTable = true;
     options.Cleanup = new Maomi.MQ.Transaction.Models.MQTransactionCleanupOptions
     {

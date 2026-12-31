@@ -95,8 +95,10 @@ public sealed class TransactionBarrierService : ITransactionBarrierService
             // Preserve the original SQLSTATE so the caller can retry the whole operation.
             throw;
         }
-        catch (Exception ex) when (saved && !cancellationToken.IsCancellationRequested)
+        catch (Exception ex) when (saved && !cancellationToken.IsCancellationRequested && dbTransaction.Connection != null)
         {
+            // SqlClient detaches a completed deadlock victim from its connection.
+            // Attempting to roll it back to a savepoint would hide error 1205.
             await dbTransaction.RollbackAsync(savepoint, cancellationToken);
             if (await MarkFailedAsync(dbConnection, dbTransaction, context, ex, cancellationToken))
             {

@@ -76,21 +76,48 @@ public class ConsumerTypeFilter : ITypeFilter
             throw new ArgumentException($"Multiple consumers are bound to the same queue. queue: [{consumerAttribute.Queue}],consumer: {existing.Name} and {type.Name}");
         }
 
-        services.Add(new ServiceDescriptor(serviceType: type, implementationType: type, lifetime: ServiceLifetime.Scoped));
-
         var eventType = consumerInterface.GenericTypeArguments[0];
-        var consumerType = new ConsumerType
-        {
-            Queue = consumerAttribute.Queue,
-            Consumer = type,
-            Event = eventType,
-            ConsumerOptions = consumerAttribute
-        };
-
-        _consumers.Add(consumerType);
+        _consumers.Add(RegisterConsumer(services, type, eventType, consumerAttribute));
         if (!consumerAttribute.IsBroadcast)
         {
             _regularQueues.Add(consumerAttribute.Queue, type);
         }
+    }
+
+    /// <summary>
+    /// Applies the same lifetime for scanned and explicitly configured consumers.
+    /// </summary>
+    /// <param name="services">Application services.</param>
+    /// <param name="type">Consumer implementation.</param>
+    /// <param name="eventType">Message type handled by the consumer.</param>
+    /// <param name="options">Queue binding and delivery options.</param>
+    /// <returns>The binding used by the consumer host.</returns>
+    internal static ConsumerType RegisterConsumer(IServiceCollection services, Type type, Type eventType, IConsumerOptions options)
+    {
+        if (typeof(IStaticConsumer<>).MakeGenericType(eventType).IsAssignableFrom(type))
+        {
+            // Multiple queues can bind the same singleton implementation.
+            var registration = services.LastOrDefault(s => s.ServiceType == type && !s.IsKeyedService);
+            if (registration == null)
+            {
+                services.AddSingleton(type);
+            }
+            else if (registration.Lifetime != ServiceLifetime.Singleton)
+            {
+                throw new InvalidOperationException($"Static consumer '{type}' must be registered as a singleton.");
+            }
+        }
+        else
+        {
+            services.AddScoped(type);
+        }
+
+        return new ConsumerType
+        {
+            Queue = options.Queue,
+            Consumer = type,
+            Event = eventType,
+            ConsumerOptions = options
+        };
     }
 }

@@ -9,11 +9,12 @@
 | 变量 | 内容 |
 | --- | --- |
 | `MQ_TEST_RABBIT` | 含专用 vhost 的 AMQP URI。用户需要在该 vhost 内声明、绑定、消费和删除测试队列的权限。 |
+| `MQ_TEST_SQLSERVER` | Microsoft.Data.SqlClient 连接字符串。使用专用空库，允许在默认 schema 建表、建索引、读写和删表。保持 `Enlist=True`、`MultipleActiveResultSets=False`。 |
 | `MQ_TEST_MYSQL` | MySqlConnector 连接字符串。账户需要建表、删表和读写权限，保持自动登记环境事务的默认设置。 |
 | `MQ_TEST_POSTGRES` | Npgsql 连接字符串。账户需要在当前 schema 建表、建索引和读写权限。 |
 | `MQ_TEST_BATCH` | 可选。双实例测试的订单数，默认 64，范围 8 到 1000。 |
 
-从仓库根目录执行。MySQL 使用 .NET 9 和 Pomelo 9，PostgreSQL 使用 .NET 10 和 Npgsql EF Core。使用 11.0.100 或更高版本的 SDK 时会额外运行 .NET 11 的 PostgreSQL 测试。单独运行一套时加 `-f net9.0`、`-f net10.0` 或 `-f net11.0`。
+从仓库根目录执行。SQL Server 使用 .NET 8 和 EF Core 8，MySQL 使用 .NET 9 和 Pomelo 9，PostgreSQL 使用 .NET 10 和 Npgsql EF Core。使用 11.0.100 或更高版本的 SDK 时会额外运行 .NET 11 的 PostgreSQL 测试。单独运行一套时加 `-f net8.0`、`-f net9.0`、`-f net10.0` 或 `-f net11.0`。
 
 ```powershell
 $env:MQ_TEST_BATCH = '512'
@@ -33,8 +34,19 @@ dotnet test tests/Maomi.MQ.Transaction.IntegrationTests -c Release --logger "trx
 这些用例验证指定故障和并发条件下的结果。后台扫描按至少一次投递设计，确认后进程崩溃仍可能造成重复投递。
 
 
+## SQL Server 两种读已提交模式
+
+分别用默认锁定读和开启 `READ_COMMITTED_SNAPSHOT` 的两个专用测试库运行下列命令。每次将 `MQ_TEST_SQLSERVER` 指向对应库。用例只读取数据库隔离配置。
+
+```powershell
+$env:MQ_TEST_BATCH = '1000'
+dotnet test tests/Maomi.MQ.Transaction.IntegrationTests -c Release -f net8.0 --logger "trx;LogFilePrefix=sqlserver"
+```
+
+锁定读下，另一连接在提交前应收到锁等待超时 1222。行版本控制下应读到提交前的旧值。SQL Server 专项用例还验证领取回滚后再次领取、`XACT_ABORT ON` 下重复消息不影响调用方提交，以及 EF Core 外层事务成为死锁牺牲者时能拿到原始错误 1205。
+
 ## 锁竞争回归
 
-`ConcurrencyTests.cs` 验证 32 个重复消费请求与一个慢事务竞争、扫描跳过被另一连接锁定的首行、立即发送与多路扫描竞争、过期批次迟到确认、整批重放、四实例清理和并发建表。死锁用例刻意让两个事务反向更新两行，确认失败方收到原始 SQLSTATE，之后用相同消息 ID 重试。测试库需启用死锁检测，MySQL 跳锁测试使用 8.0 及以上。
+`ConcurrencyTests.cs` 验证 32 个重复消费请求与一个慢事务竞争、扫描跳过被另一连接锁定的首行、立即发送与多路扫描竞争、过期批次迟到确认、整批重放、四实例清理和并发建表。死锁用例刻意让两个事务反向更新两行，确认失败方收到原始 SQLSTATE 或 SQL Server 错误 1205，之后用相同消息 ID 重试。测试库需启用死锁检测，MySQL 跳锁测试使用 8.0 及以上。
 
 独立性能测试见 [订单压测程序](../../ben/Maomi.MQ.Transaction.Benchmarks/README.md)。

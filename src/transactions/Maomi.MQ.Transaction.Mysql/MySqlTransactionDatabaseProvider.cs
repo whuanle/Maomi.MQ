@@ -161,9 +161,7 @@ public sealed class MySqlTransactionDatabaseProvider : IDatabaseProvider, IDatab
         // status index can deadlock with an update that already owns the primary key.
         // Materialize a bounded candidate list before locking, so sorting cannot
         // take write locks on the entire pending backlog. Recheck eligibility under lock.
-        var version = command.Connection!.ServerVersion;
-        var skipLocked = !version.Contains("MariaDB", StringComparison.OrdinalIgnoreCase)
-            && Version.TryParse(version.Split('-')[0], out var server) && server.Major >= 8;
+        var skipLocked = SupportsSkipLocked(command.Connection!.ServerVersion);
         command.Parameters.Clear();
         command.CommandText =
             $"""
@@ -578,6 +576,30 @@ public sealed class MySqlTransactionDatabaseProvider : IDatabaseProvider, IDatab
         AddParameter(command, "@succeeded", (int)MessageStatus.Succeeded);
         AddParameter(command, "@take", take);
         return await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    /// <summary>Checks whether the server supports SKIP LOCKED for InnoDB outbox rows.</summary>
+    /// <param name="version">Server version reported by the open connection.</param>
+    /// <returns>True for MySQL 8+ and MariaDB 10.6+.</returns>
+    internal static bool SupportsSkipLocked(ReadOnlySpan<char> version)
+    {
+        const string compatibilityPrefix = "5.5.5-";
+        var isMariaDb = version.Contains("MariaDB", StringComparison.OrdinalIgnoreCase);
+        if (isMariaDb && version.StartsWith(compatibilityPrefix, StringComparison.Ordinal))
+        {
+            // MariaDB 10.x can advertise a MySQL compatibility version before its own.
+            version = version[compatibilityPrefix.Length..];
+        }
+
+        var suffix = version.IndexOf('-');
+        if (!Version.TryParse(suffix < 0 ? version : version[..suffix], out var server))
+        {
+            return false;
+        }
+
+        return isMariaDb
+            ? server.Major > 10 || (server.Major == 10 && server.Minor >= 6)
+            : server.Major >= 8;
     }
 
     private static OutboxMessageEntity ReadOutbox(DbDataReader reader)

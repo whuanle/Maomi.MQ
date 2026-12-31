@@ -2,6 +2,18 @@
 
 本包直接使用 DotPulsar 的 Schema、消息元数据和订阅模型。只需引用 `Maomi.MQ.Pulsar`，运行托管消费者时再使用 `Microsoft.Extensions.Hosting`。没有 RabbitMQ、Kafka、本地消息表或统一消息信封依赖。
 
+## 按需安装扩展
+
+| 包 | 适用场景 |
+| --- | --- |
+| [Maomi.MQ.Pulsar.Serialization](../serializers/Maomi.MQ.Pulsar.Serialization/USAGE.md) | 用 `serializer.AsPulsarSchema<T>()` 在生产、订阅和 Reader 中复用 JSON、Protobuf、protobuf-net、MessagePack、Thrift 或自定义序列化器 |
+| `Maomi.MQ.Pulsar.Transaction` | PostgreSQL、MySQL 8、SQL Server 的发件箱和收件箱，使用 `AddMaomiPulsarTransactions` |
+| `Maomi.MQ.Pulsar.Transaction.EFCore` | 使用当前 EF Core 事务登记事件，或通过独立 DbContext 处理一次消费 |
+| `Maomi.MQ.Pulsar.MediatR` | 将投递转发给 MediatR 命令或通知处理器 |
+| `Maomi.MQ.Pulsar.FastEndpoints` | 在每条消息的 DI 作用域中执行 FastEndpoints 命令或事件处理器 |
+
+每个扩展均有独立的 USAGE.md。事务示例见 [PostgreSQL 订单 Worker](https://github.com/whuanle/Maomi.MQ/blob/main/examples/11-PulsarTransaction/Program.cs)。
+
 ## 注册连接与订阅
 
 ```csharp

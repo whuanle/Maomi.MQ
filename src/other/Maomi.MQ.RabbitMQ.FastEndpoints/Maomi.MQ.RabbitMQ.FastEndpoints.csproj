@@ -2,7 +2,6 @@
 
 	<PropertyGroup>
 		<OutputType>Library</OutputType>
-		<TargetFrameworks>net8.0;net9.0</TargetFrameworks>
 		<ImplicitUsings>enable</ImplicitUsings>
 		<Nullable>enable</Nullable>
 		<IsPackable>true</IsPackable>
@@ -11,10 +10,6 @@
 		<GeneratePackageOnBuild>False</GeneratePackageOnBuild>
 		<PackageIcon>package.png</PackageIcon>
 	</PropertyGroup>
-
-	<ItemGroup>
-		<None Include="package.png" Pack="true" PackagePath="\" />
-	</ItemGroup>
 
 	<ItemGroup>
 		<PackageReference Include="FastEndpoints" />

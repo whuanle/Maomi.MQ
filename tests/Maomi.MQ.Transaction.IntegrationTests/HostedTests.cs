@@ -50,6 +50,7 @@ public sealed partial class TransactionTests
                 (true, new ConsumerOptions { Queue = Queue, Qos = 1 }))]);
             builder.Services.AddMaomiMQTransactionMySql();
             builder.Services.AddMaomiMQTransactionPostgres();
+            builder.Services.AddMaomiMQTransactionSqlServer();
             builder.Services.AddMaomiMQTransaction(o =>
             {
                 o.ProviderName = Provider;

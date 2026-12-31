@@ -4,7 +4,6 @@
 // Github link: https://github.com/whuanle/Maomi.MQ
 // </copyright>
 
-using Maomi.MQ.Default;
 using Maomi.MQ.Transaction.Database;
 using Maomi.MQ.Transaction.Models;
 using Microsoft.Extensions.DependencyInjection;
@@ -65,11 +64,8 @@ public class DBTransactionPublisher : DefaultMessagePublisher, IDBTransactionPub
             };
         }
 
-        var messageSerializer = _messageSerializer;
-        if (messageSerializer is IMessageSerializerFactory serializerFactory)
-        {
-            messageSerializer = serializerFactory.GetMessageSerializer(typeof(TMessage));
-        }
+        var messageSerializer = _mqOptions.MessageSerializers.FirstOrDefault(serializer => serializer.SerializerVerify(message))
+            ?? throw new InvalidOperationException($"No suitable message serializer found for message type [{typeof(TMessage).FullName}].");
 
         var messageId = _idGen.NextId();
 
@@ -78,17 +74,15 @@ public class DBTransactionPublisher : DefaultMessagePublisher, IDBTransactionPub
             Id = messageId.ToString(),
             Timestamp = DateTimeOffset.Now,
             AppId = _mqOptions.AppName,
-            ContentEncoding = messageSerializer.ContentEncoding,
             ContentType = messageSerializer.ContentType,
             Type = typeof(TMessage).FullName!,
-            UserId = properties.UserId ?? string.Empty,
             Exchange = exchange,
             RoutingKey = reoutingKey,
             Properties = properties
         };
 
-        InitializeMessageProperties<TMessage>(properties, ref messageHeader);
-        var body = _messageSerializer.Serializer(message);
+        InitializeMessageProperties<TMessage>(properties, ref messageHeader, messageSerializer);
+        var body = messageSerializer.Serializer(message);
 
         var entity = new PublisherEntity()
         {

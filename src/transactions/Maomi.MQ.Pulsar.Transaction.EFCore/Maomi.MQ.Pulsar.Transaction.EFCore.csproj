@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>EF Core extensions for transactional Pulsar outbox writes and deduplicated inbox processing.</Description>
+    <PackageReleaseNotes>Use the current EF Core transaction or process one Pulsar event in a fresh DbContext.</PackageReleaseNotes>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" />
+    <ProjectReference Include="..\Maomi.MQ.Pulsar.Transaction\Maomi.MQ.Pulsar.Transaction.csproj" />
+  </ItemGroup>
+</Project>

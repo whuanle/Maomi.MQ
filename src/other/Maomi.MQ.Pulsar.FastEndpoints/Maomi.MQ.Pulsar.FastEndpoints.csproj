@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>Scoped FastEndpoints command and event handlers for Maomi.MQ.Pulsar subscriptions.</Description>
+    <PackageReleaseNotes>Dispatch Pulsar deliveries with native metadata, cancellation and host-managed acknowledgement.</PackageReleaseNotes>
+    <Title>Maomi.MQ.Pulsar.FastEndpoints</Title>
+    <RootNamespace>Maomi.MQ.Pulsar.FastEndpoints</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="FastEndpoints" />
+    <ProjectReference Include="../../Maomi.MQ.Pulsar/Maomi.MQ.Pulsar.csproj" />
+  </ItemGroup>
+</Project>

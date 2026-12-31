@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>Use Maomi.MQ message serializers with Kafka.</Description>
+    <PackageReleaseNotes>Optional Kafka adapter for IMessageSerializer.</PackageReleaseNotes>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../Maomi.MQ.Kafka/Maomi.MQ.Kafka.csproj" />
+    <ProjectReference Include="../../Maomi.MQ.Primitives/Maomi.MQ.Primitives.csproj" />
+  </ItemGroup>
+</Project>

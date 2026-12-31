@@ -157,7 +157,7 @@ public partial class ConsumerHostedService : ConsumerBaseService
             }
             catch
             {
-                // A failed subscription is not tracked by StopAsync.
+                // A failed singleton constructor leaves no subscription for StopAsync to clean up.
                 await DisposeFailedChannelAsync(currentChannel);
                 throw;
             }

@@ -28,7 +28,9 @@ public sealed partial class TransactionTests
     {
         await Declare();
         var options = new DbContextOptionsBuilder<InventoryContext>().EnableServiceProviderCaching(false);
-#if NET9_0
+#if NET8_0
+        options.UseSqlServer(_connectionString);
+#elif NET9_0
         options.UseMySql(_connectionString, new MySqlServerVersion(new Version(8, 0)));
 #else
         options.UseNpgsql(_connectionString);
@@ -41,13 +43,28 @@ public sealed partial class TransactionTests
             var stock = await ctx.Set<Inventory>().SingleAsync(ct);
             stock.Quantity -= 3;
         }, "", Queue, new Order(101, "stock"));
-        Assert.Equal(100, await Sql($"SELECT qty FROM {Stock}"));
-        Assert.Equal(0, await Sql($"SELECT COUNT(*) FROM {Outbox}"));
+        await AssertUncommittedAsync($"SELECT qty FROM {Stock}", 100);
+        await AssertUncommittedAsync($"SELECT COUNT(*) FROM {Outbox}", 0);
         await transaction.CommitAsync();
         Assert.Equal(97, await Sql($"SELECT qty FROM {Stock}"));
         await pending.PublishAsync();
         var delivery = await _channel.BasicGetAsync(Queue, true);
         Assert.NotNull(delivery);
         Assert.Equal(pending.MessageId.ToString(), delivery.BasicProperties.MessageId);
+    }
+
+    private async Task AssertUncommittedAsync(string query, int previousValue)
+    {
+#if NET8_0
+        // A locking reader waits for commit. A versioned reader sees the previous value.
+        if (await Sql("SELECT is_read_committed_snapshot_on FROM sys.databases WHERE name=DB_NAME()") == 0)
+        {
+            var error = await Assert.ThrowsAsync<Microsoft.Data.SqlClient.SqlException>(
+                () => Sql("SET LOCK_TIMEOUT 250; " + query));
+            Assert.Equal(1222, error.Number);
+            return;
+        }
+#endif
+        Assert.Equal(previousValue, await Sql(query));
     }
 }

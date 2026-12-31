@@ -1,7 +1,7 @@
 <Project>
 	<PropertyGroup>
 		<MaomiMqRepoRoot>$([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)..\'))</MaomiMqRepoRoot>
-		<PackageVersion>2.3.0</PackageVersion>
+		<PackageVersion>3.1.0</PackageVersion>
 		<Description>RabbitMQ Publisher and consumer communication model framework.</Description>
 		<GenerateDocumentationFile>true</GenerateDocumentationFile>
 		<PackageLicenseExpression>MIT</PackageLicenseExpression>
@@ -9,7 +9,7 @@
 		<RepositoryUrl>https://github.com/whuanle/Maomi.MQ</RepositoryUrl>
 		<PackageReadmeFile>README.md</PackageReadmeFile>
 		<RepositoryType>git</RepositoryType>
-		<PackageReleaseNotes>RabbitMQ Publisher and consumer communication model framework.</PackageReleaseNotes>
+		<PackageReleaseNotes>Maomi.MQ 3.1.0 adds optional Kafka and Pulsar adapters for IMessageSerializer. See https://docs.whuanle.cn/en/maomi_mq/changelog</PackageReleaseNotes>
 		<IncludeSymbols>True</IncludeSymbols>
 		<SymbolPackageFormat>snupkg</SymbolPackageFormat>
 		<PackageRequireLicenseAcceptance>True</PackageRequireLicenseAcceptance>
@@ -26,7 +26,7 @@
 
 	<ItemGroup>
 		<AdditionalFiles Include="$(MaomiMqRepoRoot)stylecop.json" />
-		<None Include="$(MaomiMqRepoRoot)README.md" Pack="true" PackagePath="\" CopyToOutputDirectory="Always" Link="README.md" />
+		<None Include="$(MaomiMqRepoRoot)README.md" Pack="false" CopyToOutputDirectory="Always" Link="README.md" />
 		<None
 			Include="$(MSBuildProjectDirectory)\USAGE.md"
 			Pack="true"
@@ -43,4 +43,16 @@
 		<None Include="package.png" Pack="true" PackagePath="\" />
 	</ItemGroup>
 
+	<!-- NuGet.org requires absolute image URLs. Keep repository previews local. -->
+	<Target Name="PrepareMaomiPackageReadme" BeforeTargets="_GetPackageFiles" Condition="'$(IsPackable)' == 'true'">
+		<PropertyGroup>
+			<_MaomiPackageReadme>$(BaseIntermediateOutputPath)$(Configuration)/nuget/README.md</_MaomiPackageReadme>
+			<_MaomiImageRoot>https://raw.githubusercontent.com/whuanle/Maomi.MQ/main/docs/images/</_MaomiImageRoot>
+		</PropertyGroup>
+		<WriteLinesToFile File="$(_MaomiPackageReadme)" Overwrite="true" WriteOnlyWhenDifferent="true"
+			Lines="$([MSBuild]::Escape($([System.IO.File]::ReadAllText('$(MaomiMqRepoRoot)README.md').Replace('](docs/images/', ']($(_MaomiImageRoot)'))))" />
+		<ItemGroup>
+			<None Include="$(_MaomiPackageReadme)" Pack="true" PackagePath="\" />
+		</ItemGroup>
+	</Target>
 </Project>

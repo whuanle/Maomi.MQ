@@ -1,9 +1,7 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
-  <PropertyGroup>
-  </PropertyGroup>
-
   <ItemGroup>
+    <InternalsVisibleTo Include="Maomi.MQ.Transaction.UnitTests" />
     <PackageReference Include="MySqlConnector" />
   </ItemGroup>
 

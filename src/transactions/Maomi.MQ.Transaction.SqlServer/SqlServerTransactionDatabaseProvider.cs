@@ -15,7 +15,7 @@ namespace Maomi.MQ.Transaction.SqlServer;
 /// <summary>
 /// SQL Server transaction database provider.
 /// </summary>
-public sealed class SqlServerTransactionDatabaseProvider : IDatabaseProvider, IDatabaseProviderNamed
+public sealed class SqlServerTransactionDatabaseProvider : IDatabaseProvider, IDatabaseProviderNamed, IOutboxBatchProvider, IOutboxClaimProvider, ITransactionCleanupLock
 {
     private readonly string _outboxTable;
     private readonly string _inboxTable;
@@ -35,6 +35,43 @@ public sealed class SqlServerTransactionDatabaseProvider : IDatabaseProvider, ID
 
     /// <inheritdoc/>
     public async Task EnsureTablesExistAsync(DbCommand command, CancellationToken cancellationToken = default)
+    {
+        // Serialize the existence checks with the DDL, including when only one table is shared.
+        await using var owned = command.Transaction == null
+            ? await command.Connection!.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, cancellationToken)
+            : null;
+        if (owned != null)
+        {
+            command.Transaction = owned;
+        }
+
+        try
+        {
+            await ExecuteAsync(
+                command,
+                """
+                DECLARE @result int;
+                EXEC @result = sys.sp_getapplock @Resource=N'Maomi.MQ:Schema', @LockMode='Exclusive',
+                    @LockOwner='Transaction', @LockTimeout=15000;
+                IF @result < 0 THROW 51000, 'Could not acquire the transaction schema lock.', 1;
+                """,
+                cancellationToken);
+            await CreateTablesAsync(command, cancellationToken);
+            if (owned != null)
+            {
+                await owned.CommitAsync(cancellationToken);
+            }
+        }
+        finally
+        {
+            if (owned != null)
+            {
+                command.Transaction = null;
+            }
+        }
+    }
+
+    private async Task CreateTablesAsync(DbCommand command, CancellationToken cancellationToken)
     {
         await ExecuteAsync(
             command,
@@ -180,7 +217,7 @@ public sealed class SqlServerTransactionDatabaseProvider : IDatabaseProvider, ID
     }
 
     /// <inheritdoc/>
-    public async Task<int> TryLockOutboxBatchAsync(
+    public Task<int> TryLockOutboxBatchAsync(
         DbCommand command,
         string lockId,
         DateTimeOffset now,
@@ -189,14 +226,41 @@ public sealed class SqlServerTransactionDatabaseProvider : IDatabaseProvider, ID
         int take,
         CancellationToken cancellationToken = default)
     {
+        PrepareClaim(command, lockId, now, lockTimeout, maxRetry, take, false);
+        return command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    /// <inheritdoc/>
+    public Task<IReadOnlyList<OutboxMessageEntity>> ClaimOutboxBatchAsync(
+        DbCommand command,
+        string lockId,
+        DateTimeOffset now,
+        TimeSpan lockTimeout,
+        int maxRetry,
+        int take,
+        CancellationToken cancellationToken = default)
+    {
+        PrepareClaim(command, lockId, now, lockTimeout, maxRetry, take, true);
+        return ReadBatchAsync(command, cancellationToken);
+    }
+
+    private void PrepareClaim(DbCommand command, string lockId, DateTimeOffset now, TimeSpan lockTimeout, int maxRetry, int take, bool returnRows)
+    {
+        // OUTPUT avoids a second scan for lock_id racing the next dispatcher's update.
+        const string output = """
+            OUTPUT inserted.message_id, inserted.exchange, inserted.routing_key, inserted.message_header,
+                   inserted.message_body, inserted.message_text, inserted.status, inserted.retry_count,
+                   inserted.next_retry_time, inserted.lock_id, inserted.lock_time, inserted.last_error,
+                   inserted.create_time, inserted.update_time
+            """;
         var expireTime = now.Add(-lockTimeout);
 
         command.Parameters.Clear();
         command.CommandText =
             $"""
             ;WITH cte AS (
-                SELECT TOP (@take) [message_id]
-                FROM {_outboxTable} WITH (UPDLOCK, READPAST, ROWLOCK)
+                SELECT TOP (@take) *
+                FROM {_outboxTable} WITH (UPDLOCK, READPAST, READCOMMITTEDLOCK)
                 WHERE
                     [retry_count] < @max_retry
                     AND [next_retry_time] <= @now
@@ -204,16 +268,15 @@ public sealed class SqlServerTransactionDatabaseProvider : IDatabaseProvider, ID
                         [status] IN (@pending, @failed)
                         OR ([status] = @processing AND ([lock_time] IS NULL OR [lock_time] < @expire_time))
                     )
-                ORDER BY [create_time] ASC
+                ORDER BY [create_time], [message_id]
             )
-            UPDATE o
+            UPDATE cte
             SET
                 [status] = @processing,
                 [lock_id] = @lock_id,
                 [lock_time] = @now,
                 [update_time] = @now
-            FROM {_outboxTable} AS o
-            INNER JOIN cte ON o.[message_id] = cte.[message_id];
+            {(returnRows ? output : string.Empty)};
             """;
 
         AddParameter(command, "@take", take);
@@ -224,12 +287,10 @@ public sealed class SqlServerTransactionDatabaseProvider : IDatabaseProvider, ID
         AddParameter(command, "@processing", (int)MessageStatus.Processing);
         AddParameter(command, "@expire_time", expireTime);
         AddParameter(command, "@lock_id", lockId);
-
-        return await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
     /// <inheritdoc/>
-    public async Task<IReadOnlyList<OutboxMessageEntity>> GetLockedOutboxBatchAsync(
+    public Task<IReadOnlyList<OutboxMessageEntity>> GetLockedOutboxBatchAsync(
         DbCommand command,
         string lockId,
         int take,
@@ -249,14 +310,62 @@ public sealed class SqlServerTransactionDatabaseProvider : IDatabaseProvider, ID
         AddParameter(command, "@lock_id", lockId);
         AddParameter(command, "@processing", (int)MessageStatus.Processing);
 
-        List<OutboxMessageEntity> rows = new();
-        using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        while (await reader.ReadAsync(cancellationToken))
+        return ReadBatchAsync(command, cancellationToken);
+    }
+
+    private static async Task<IReadOnlyList<OutboxMessageEntity>> ReadBatchAsync(DbCommand command, CancellationToken cancellationToken)
+    {
+        try
         {
-            rows.Add(ReadOutbox(reader));
+            List<OutboxMessageEntity> rows = new();
+            using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                rows.Add(ReadOutbox(reader));
+            }
+
+            return rows;
+        }
+        catch (SqlException ex) when (ex.Number == 3980 && cancellationToken.IsCancellationRequested)
+        {
+            // SqlClient can report a cancelled in-flight command as an aborted batch.
+            throw new OperationCanceledException("Outbox batch read cancelled.", ex, cancellationToken);
+        }
+    }
+
+    /// <inheritdoc/>
+    public Task<int> MarkConfirmedAsync(
+        DbCommand command,
+        string lockId,
+        IReadOnlyList<long> messageIds,
+        DateTimeOffset now,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(lockId);
+        if (messageIds.Count == 0)
+        {
+            return Task.FromResult(0);
         }
 
-        return rows;
+        command.Parameters.Clear();
+        var ids = new string[messageIds.Count];
+        for (var i = 0; i < messageIds.Count; i++)
+        {
+            ids[i] = "@id" + i.ToString(CultureInfo.InvariantCulture);
+            AddParameter(command, ids[i], messageIds[i]);
+        }
+
+        command.CommandText =
+            $"""
+            UPDATE {_outboxTable}
+            SET [status] = @succeeded, [lock_id] = N'', [lock_time] = NULL, [last_error] = N'', [update_time] = @now
+            WHERE [message_id] IN ({string.Join(",", ids)}) AND [status] = @processing AND [lock_id] = @lock_id;
+            """;
+        AddParameter(command, "@processing", (int)MessageStatus.Processing);
+        AddParameter(command, "@succeeded", (int)MessageStatus.Succeeded);
+        AddParameter(command, "@now", now);
+        AddParameter(command, "@lock_id", lockId);
+        return command.ExecuteNonQueryAsync(cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -332,13 +441,26 @@ public sealed class SqlServerTransactionDatabaseProvider : IDatabaseProvider, ID
     {
         try
         {
+            // With XACT_ABORT ON, even a handled duplicate key can abort the caller's
+            // transaction. Guard the missing key range only for these sessions.
             command.Parameters.Clear();
             command.CommandText =
                 $"""
+                IF (@@OPTIONS & 16384) = 16384
+                BEGIN
+                    IF EXISTS (SELECT 1 FROM {_inboxTable} WITH (UPDLOCK, HOLDLOCK)
+                               WHERE consumer_name=@consumer_name AND message_id=@message_id)
+                    BEGIN
+                        SELECT 0;
+                        RETURN;
+                    END;
+                END;
+
                 INSERT INTO {_inboxTable}
                 ([consumer_name],[message_id],[message_header],[exchange],[routing_key],[status],[lock_id],[lock_time],[last_error],[create_time],[update_time])
                 VALUES
                 (@consumer_name,@message_id,@message_header,@exchange,@routing_key,@status,@lock_id,@lock_time,@last_error,@create_time,@update_time);
+                SELECT 1;
                 """;
 
             AddParameter(command, "@consumer_name", barrier.ConsumerName);
@@ -353,13 +475,17 @@ public sealed class SqlServerTransactionDatabaseProvider : IDatabaseProvider, ID
             AddParameter(command, "@create_time", barrier.CreateTime);
             AddParameter(command, "@update_time", barrier.UpdateTime);
 
-            await command.ExecuteNonQueryAsync(cancellationToken);
-            return InboxBarrierEnterResult.Entered;
+            if (Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture) == 1)
+            {
+                return InboxBarrierEnterResult.Entered;
+            }
         }
         catch (SqlException ex) when (ex.Number == 2601 || ex.Number == 2627)
         {
-            return await TryUpdateInboxBarrierAsync(command, barrier, lockTimeout, cancellationToken);
+            // Normal sessions use the unique index to arbitrate simultaneous inserts.
         }
+
+        return await TryUpdateInboxBarrierAsync(command, barrier, lockTimeout, cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -424,6 +550,37 @@ public sealed class SqlServerTransactionDatabaseProvider : IDatabaseProvider, ID
         AddParameter(command, "@lock_id", lockId);
 
         return await command.ExecuteNonQueryAsync(cancellationToken) > 0;
+    }
+
+    /// <inheritdoc/>
+    public async Task<bool> TryAcquireCleanupLockAsync(DbCommand command, CancellationToken cancellationToken)
+    {
+        // Retention spans multiple transactions on the same connection.
+        command.Parameters.Clear();
+        command.CommandText =
+            """
+            DECLARE @result int;
+            EXEC @result = sys.sp_getapplock @Resource=@resource, @LockMode='Exclusive',
+                @LockOwner='Session', @LockTimeout=0;
+            IF @result < -1 THROW 51001, 'Could not acquire the transaction cleanup lock.', 1;
+            SELECT @result;
+            """;
+        AddParameter(command, "@resource", $"Maomi.MQ:Cleanup:{_outboxTable}:{_inboxTable}");
+        return Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture) >= 0;
+    }
+
+    /// <inheritdoc/>
+    public async Task ReleaseCleanupLockAsync(DbCommand command)
+    {
+        command.Parameters.Clear();
+        command.CommandText =
+            """
+            DECLARE @result int;
+            EXEC @result = sys.sp_releaseapplock @Resource=@resource, @LockOwner='Session';
+            IF @result < 0 THROW 51002, 'Could not release the transaction cleanup lock.', 1;
+            """;
+        AddParameter(command, "@resource", $"Maomi.MQ:Cleanup:{_outboxTable}:{_inboxTable}");
+        await command.ExecuteNonQueryAsync(CancellationToken.None);
     }
 
     /// <inheritdoc/>

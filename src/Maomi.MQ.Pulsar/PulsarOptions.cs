@@ -63,7 +63,7 @@ public sealed class PulsarOptions
             throw new ArgumentException("MaxPendingMessages must be greater than zero.", nameof(configure));
         }
 
-        var registration = new ProducerRegistration(typeof(T), client =>
+        var registration = new ProducerRegistration(typeof(T), options.Topic, options.Schema, client =>
             new PulsarProducer<T>(client.CreateProducer(options), options.Topic));
         if (!Producers.TryAdd(name, registration))
         {
@@ -209,5 +209,5 @@ public sealed class PulsarOptions
     /// Pairs a schema type with its configured factory.<br />
     /// 将 Schema 对应的消息类型与已配置的生产者工厂关联.
     /// </summary>
-    internal sealed record ProducerRegistration(Type MessageType, Func<IPulsarClient, IAsyncDisposable> Create);
+    internal sealed record ProducerRegistration(Type MessageType, string Topic, object Schema, Func<IPulsarClient, IAsyncDisposable> Create);
 }

@@ -117,32 +117,30 @@ public class PublisherBackgroundService : BackgroundService
 
         var lockId = $"{_transactionOptions.NodeId}:{Guid.NewGuid():N}";
         var claimedAt = DateTimeOffset.UtcNow;
-        int lockCount;
+        var options = _transactionOptions.Publisher;
+        IReadOnlyList<OutboxMessageEntity>? messages = null;
         await using (var transaction = await dbConnection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken))
         {
             using var lockCommand = dbConnection.CreateCommand();
             lockCommand.Transaction = transaction;
 
-            lockCount = await databaseProvider.TryLockOutboxBatchAsync(
-                lockCommand,
-                lockId,
-                claimedAt,
-                _transactionOptions.Publisher.LockTimeout,
-                _transactionOptions.Publisher.MaxRetry,
-                _transactionOptions.Publisher.MaxFetchCountPerLoop,
-                cancellationToken);
+            if (databaseProvider is IOutboxClaimProvider claimProvider)
+            {
+                messages = await claimProvider.ClaimOutboxBatchAsync(
+                    lockCommand, lockId, claimedAt, options.LockTimeout, options.MaxRetry, options.MaxFetchCountPerLoop, cancellationToken);
+            }
+            else if (await databaseProvider.TryLockOutboxBatchAsync(
+                lockCommand, lockId, claimedAt, options.LockTimeout, options.MaxRetry, options.MaxFetchCountPerLoop, cancellationToken) <= 0)
+            {
+                messages = Array.Empty<OutboxMessageEntity>();
+            }
 
             await transaction.CommitAsync(cancellationToken);
         }
 
-        if (lockCount <= 0)
+        if (messages == null)
         {
-            return 0;
-        }
-
-        IReadOnlyList<OutboxMessageEntity> messages;
-        using (var queryCommand = dbConnection.CreateCommand())
-        {
+            using var queryCommand = dbConnection.CreateCommand();
             messages = await databaseProvider.GetLockedOutboxBatchAsync(
                 queryCommand,
                 lockId,

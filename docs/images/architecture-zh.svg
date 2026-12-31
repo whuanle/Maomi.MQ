@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="2240" height="1200" viewBox="0 0 1120 600">
+<rect x="0" y="0" width="1120" height="600" rx="16" fill="#F6F9FC" stroke="none" stroke-width="1.5"/>
+<rect x="20" y="18" width="1080" height="70" rx="12" fill="#142A45" stroke="none" stroke-width="1.5"/>
+<g transform="translate(42 35)">
+<path d="M11 7L1 17L11 27M27 7L37 17L27 27M23 1L15 33" stroke="#A2D8FF" fill="none" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round" />
+</g>
+<text x="99" y="62" font-family="Microsoft YaHei" font-weight="700" font-size="27" fill="#FFFFFF" text-anchor="start">.NET 应用程序</text>
+<text x="1072" y="60" font-family="Segoe UI" font-weight="400" font-size="21" fill="#D7E4F8" text-anchor="end">ASP.NET Core    /    Worker Service</text>
+<g transform="translate(20 0)">
+<path d="M174 89V126M167 119L174 126L181 119" stroke="#586F87" fill="none" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
+<rect x="0" y="132" width="348" height="248" rx="13" fill="white" stroke="#E9C1A1" stroke-width="1.5"/>
+<path d="M1 146 Q1 133 14 133 H334 Q347 133 347 146 V214 H1Z" fill="#FFF1E4"/>
+<text x="174" y="166" font-family="Segoe UI" font-weight="700" font-size="24" fill="#AE470B" text-anchor="middle">Maomi.MQ.RabbitMQ</text>
+<text x="174" y="196" font-family="Consolas" font-weight="400" font-size="20" fill="#AE470B" text-anchor="middle">AddMaomiMQ()</text>
+<text x="174" y="246" font-family="Microsoft YaHei" font-weight="400" font-size="20" fill="#152941" text-anchor="middle">交换器与队列路由</text>
+<text x="174" y="279" font-family="Microsoft YaHei" font-weight="400" font-size="20" fill="#152941" text-anchor="middle">发布确认、重试与死信</text>
+<text x="174" y="312" font-family="Microsoft YaHei" font-weight="400" font-size="20" fill="#152941" text-anchor="middle">可选扩展 · 本地事务消息表</text>
+<path d="M21 332H327" stroke="#DBE3EC" fill="none" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+<text x="174" y="363" font-family="Segoe UI" font-weight="700" font-size="21" fill="#405370" text-anchor="middle">RabbitMQ.Client</text>
+<path d="M174 387V427M167 394L174 387L181 394M167 420L174 427L181 420" stroke="#AE470B" fill="none" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
+<rect x="52" y="434" width="244" height="60" rx="12" fill="#FFF1E4" stroke="#E9C1A1" stroke-width="1.5"/>
+<g transform="translate(78 449)">
+<path d="M0 6C0 -1 28 -1 28 6C28 13 0 13 0 6ZM0 6V25C0 32 28 32 28 25V6M0 15C0 22 28 22 28 15" stroke="#AE470B" fill="none" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" />
+</g>
+<text x="191" y="473" font-family="Segoe UI" font-weight="700" font-size="25" fill="#AE470B" text-anchor="middle">RabbitMQ</text>
+<path d="M326 381V513" stroke="#66549C" fill="none" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 7"/>
+<path d="M320 507L326 514L332 507" stroke="#66549C" fill="none" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" />
+</g>
+<g transform="translate(386 0)">
+<path d="M174 89V126M167 119L174 126L181 119" stroke="#586F87" fill="none" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
+<rect x="0" y="132" width="348" height="248" rx="13" fill="white" stroke="#ADC7EA" stroke-width="1.5"/>
+<path d="M1 146 Q1 133 14 133 H334 Q347 133 347 146 V214 H1Z" fill="#E8F1FF"/>
+<text x="174" y="166" font-family="Segoe UI" font-weight="700" font-size="24" fill="#205CA6" text-anchor="middle">Maomi.MQ.Kafka</text>
+<text x="174" y="196" font-family="Consolas" font-weight="400" font-size="20" fill="#205CA6" text-anchor="middle">AddMaomiKafka()</text>
+<text x="174" y="246" font-family="Microsoft YaHei" font-weight="400" font-size="20" fill="#152941" text-anchor="middle">分区并发与位点提交</text>
+<text x="174" y="279" font-family="Microsoft YaHei" font-weight="400" font-size="20" fill="#152941" text-anchor="middle">批量收发与自动调节</text>
+<text x="174" y="312" font-family="Microsoft YaHei" font-weight="400" font-size="20" fill="#152941" text-anchor="middle">Kafka 原生事务</text>
+<path d="M21 332H327" stroke="#DBE3EC" fill="none" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+<text x="174" y="363" font-family="Segoe UI" font-weight="700" font-size="21" fill="#405370" text-anchor="middle">Confluent.Kafka</text>
+<path d="M174 387V427M167 394L174 387L181 394M167 420L174 427L181 420" stroke="#205CA6" fill="none" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
+<rect x="52" y="434" width="244" height="60" rx="12" fill="#E8F1FF" stroke="#ADC7EA" stroke-width="1.5"/>
+<g transform="translate(78 449)">
+<path d="M0 6C0 -1 28 -1 28 6C28 13 0 13 0 6ZM0 6V25C0 32 28 32 28 25V6M0 15C0 22 28 22 28 15" stroke="#205CA6" fill="none" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" />
+</g>
+<text x="191" y="473" font-family="Segoe UI" font-weight="700" font-size="25" fill="#205CA6" text-anchor="middle">Kafka</text>
+<path d="M326 381V513" stroke="#66549C" fill="none" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 7"/>
+<path d="M320 507L326 514L332 507" stroke="#66549C" fill="none" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" />
+</g>
+<g transform="translate(752 0)">
+<path d="M174 89V126M167 119L174 126L181 119" stroke="#586F87" fill="none" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
+<rect x="0" y="132" width="348" height="248" rx="13" fill="white" stroke="#95D3C8" stroke-width="1.5"/>
+<path d="M1 146 Q1 133 14 133 H334 Q347 133 347 146 V214 H1Z" fill="#DDF6F0"/>
+<text x="174" y="166" font-family="Segoe UI" font-weight="700" font-size="24" fill="#076F65" text-anchor="middle">Maomi.MQ.Pulsar</text>
+<text x="174" y="196" font-family="Consolas" font-weight="400" font-size="20" fill="#076F65" text-anchor="middle">AddMaomiPulsar()</text>
+<text x="174" y="246" font-family="Microsoft YaHei" font-weight="400" font-size="20" fill="#152941" text-anchor="middle">独立订阅与按键顺序消费</text>
+<text x="174" y="279" font-family="Microsoft YaHei" font-weight="400" font-size="20" fill="#152941" text-anchor="middle">延迟投递与历史消息回读</text>
+<text x="174" y="312" font-family="Microsoft YaHei" font-weight="400" font-size="20" fill="#152941" text-anchor="middle">可选扩展 · 本地事务消息表</text>
+<path d="M21 332H327" stroke="#DBE3EC" fill="none" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+<text x="174" y="363" font-family="Segoe UI" font-weight="700" font-size="21" fill="#405370" text-anchor="middle">DotPulsar</text>
+<path d="M174 387V427M167 394L174 387L181 394M167 420L174 427L181 420" stroke="#076F65" fill="none" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
+<rect x="52" y="434" width="244" height="60" rx="12" fill="#DDF6F0" stroke="#95D3C8" stroke-width="1.5"/>
+<g transform="translate(78 449)">
+<path d="M0 6C0 -1 28 -1 28 6C28 13 0 13 0 6ZM0 6V25C0 32 28 32 28 25V6M0 15C0 22 28 22 28 15" stroke="#076F65" fill="none" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" />
+</g>
+<text x="191" y="473" font-family="Segoe UI" font-weight="700" font-size="25" fill="#076F65" text-anchor="middle">Pulsar</text>
+<path d="M326 381V513" stroke="#66549C" fill="none" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 7"/>
+<path d="M320 507L326 514L332 507" stroke="#66549C" fill="none" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" />
+</g>
+<rect x="20" y="520" width="1080" height="62" rx="12" fill="#F1EEFC" stroke="#C9BFED" stroke-width="1.5"/>
+<path d="M44 552H52L58 539L66 564L73 547L77 552H87" stroke="#66549C" fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+<text x="102" y="559" font-family="Segoe UI" font-weight="700" font-size="23" fill="#4D3988" text-anchor="start">Maomi.MQ.Instrumentation</text>
+<text x="1076" y="558" font-family="Microsoft YaHei" font-weight="400" font-size="20" fill="#4D3988" text-anchor="end">OpenTelemetry  ·  链路追踪与指标（可选）</text>
+</svg>

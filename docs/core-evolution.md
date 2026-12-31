@@ -13,7 +13,13 @@ Maomi.MQ.Message.* → Maomi.MQ.Primitives + 各自的编码库
 Maomi.MQ.Primitives → Yitter.IdGenerator
 
 Maomi.MQ.Kafka → Confluent.Kafka
+Maomi.MQ.Kafka.Serialization → Maomi.MQ.Kafka + Maomi.MQ.Primitives
 Maomi.MQ.Pulsar → DotPulsar
+Maomi.MQ.Pulsar.Serialization → Maomi.MQ.Pulsar + Maomi.MQ.Primitives
+Maomi.MQ.Pulsar.Transaction → Maomi.MQ.Pulsar + System.Data.Common
+Maomi.MQ.Pulsar.Transaction.EFCore → Maomi.MQ.Pulsar.Transaction + EF Core Relational
+Maomi.MQ.Pulsar.MediatR → Maomi.MQ.Pulsar + MediatR
+Maomi.MQ.Pulsar.FastEndpoints → Maomi.MQ.Pulsar + FastEndpoints
 Maomi.MQ.Instrumentation → OpenTelemetry.Api
 ```
 
@@ -24,6 +30,8 @@ Maomi.MQ.Instrumentation → OpenTelemetry.Api
 - **RabbitMQ** 的 `ConsumerState` 对应 ACK、NACK 和是否重新入队。`MessageHeader`、队列重试工厂、死信、发布确认和数据库 Outbox 仍服务 RabbitMQ。
 - **Kafka** 按实际投递顺序推进每个分区。若 40 和 42 已完成，41 尚未完成，可提交的位置最多为 41。若 Broker 实际只投递了 40 和 42，两者均完成即可提交 43。撤销分区后，旧任务的完成不会推进新分配。批次重试意味着整批业务逻辑可能再次执行。
 - **Pulsar** 把订阅模式和 MessageId 暴露给处理器。Shared 与 KeyShared 按 ID 确认或重投，禁止累计确认。Exclusive 与 Failover 可累计确认，重投会影响所有未确认消息。Reader 使用独立游标。
+
+Pulsar 的可选[本地消息表](../src/transactions/Maomi.MQ.Pulsar.Transaction/USAGE.md)使用专属表，保存生产者路由、Schema 编码结果和 Pulsar 元数据。数据库驱动由应用选择。既有 RabbitMQ 事务表、消息格式和依赖关系不变。
 
 三套库独立管理客户端和处理器生命周期。[同进程示例](./multi-mq.md)展示了相同连接名和独立生产者的用法。
 

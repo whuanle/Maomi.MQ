@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>Transactional outbox and inbox for Apache Pulsar with PostgreSQL, MySQL or SQL Server.</Description>
+    <PackageReleaseNotes>Store native schema payloads and Pulsar metadata in the business transaction and replay through named producers.</PackageReleaseNotes>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../Maomi.MQ.Pulsar/Maomi.MQ.Pulsar.csproj" />
+    <InternalsVisibleTo Include="Maomi.MQ.Pulsar.Transaction.UnitTests" />
+    <InternalsVisibleTo Include="Maomi.MQ.Pulsar.Transaction.IntegrationTests" />
+  </ItemGroup>
+</Project>

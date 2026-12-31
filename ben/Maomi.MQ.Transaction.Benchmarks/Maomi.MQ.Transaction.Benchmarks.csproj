@@ -10,5 +10,6 @@
     <PackageReference Include="Microsoft.Extensions.Hosting" />
     <ProjectReference Include="../../src/transactions/Maomi.MQ.Transaction.Mysql/Maomi.MQ.Transaction.Mysql.csproj" />
     <ProjectReference Include="../../src/transactions/Maomi.MQ.Transaction.Postgres/Maomi.MQ.Transaction.Postgres.csproj" />
+    <ProjectReference Include="../../src/transactions/Maomi.MQ.Transaction.SqlServer/Maomi.MQ.Transaction.SqlServer.csproj" />
   </ItemGroup>
 </Project>
